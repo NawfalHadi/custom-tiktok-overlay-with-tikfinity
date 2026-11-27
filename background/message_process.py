@@ -177,7 +177,7 @@ def on_tiktok_event(res):
         gift_id = data.get("giftId")
         if gift_id == MEMBER_GIFT_ID:
             print(f"-> [SOCKET.IO GIFT] '{user}' sent gift ID {gift_id}.")
-            join_viewer(user, profile_url)
+        join_viewer(user, profile_url)
 
     elif event == "member":
         if data.get("uniqueId"):

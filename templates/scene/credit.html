@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stream Ending - DGCB HUD</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Bungee&family=Saira+Extra+Condensed:wght@600;800;900&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --acid: #e6ff1a;
+            --cyan: #00f0ff;
+            --red: #ff2d3d;
+            --ink: #07070a;
+            --bone: #f4f2ea;
+            --oct: polygon(14% 0, 86% 0, 100% 14%, 100% 86%, 86% 100%, 14% 100%, 0 86%, 0 14%);
+            --badge-clip: polygon(12% 0, 100% 0, 88% 100%, 0 100%);
+            --ribbon-clip: polygon(0 0, 100% 0, 92% 100%, 0 100%);
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: 'Saira Extra Condensed', 'Arial Narrow', sans-serif;
+            background: transparent;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            user-select: none;
+            color: var(--bone);
+        }
+
+        .title-font { font-family: 'Bungee', sans-serif; }
+
+        .hud-badge {
+            clip-path: var(--badge-clip);
+            font-style: italic;
+            font-weight: 900;
+            text-transform: uppercase;
+        }
+        .hud-ribbon { clip-path: var(--ribbon-clip); }
+
+        .hud-border-box {
+            background: rgba(11, 11, 17, 0.85);
+            border: 1px solid rgba(230, 255, 26, 0.35);
+            box-shadow: 0 0 20px rgba(0, 0, 0, 0.8), inset 0 0 10px rgba(230, 255, 26, 0.05);
+            clip-path: polygon(6% 0, 100% 0, 94% 100%, 0 100%);
+        }
+
+        .glow-acid { text-shadow: 0 0 15px rgba(230, 255, 26, 0.6), 0 0 30px rgba(230, 255, 26, 0.3); }
+        .glow-cyan { text-shadow: 0 0 15px rgba(0, 240, 255, 0.6), 0 0 30px rgba(0, 240, 255, 0.3); }
+
+        .avatar-oct-frame {
+            padding: 3px;
+            clip-path: var(--oct);
+            background: linear-gradient(135deg, var(--acid) 0%, #1c1c24 50%, var(--cyan) 100%);
+            box-shadow: 0 0 20px rgba(230, 255, 26, 0.4);
+            flex-shrink: 0;
+        }
+        .avatar-oct-inner { width: 100%; height: 100%; clip-path: var(--oct); background: #000; }
+
+        /* ---------- BACKDROP ---------- */
+        #backdrop {
+            position: absolute; inset: 0;
+            background: radial-gradient(ellipse at center, rgba(10, 14, 6, 0.85), rgba(0, 0, 0, 0.95));
+            opacity: 0;
+            transition: opacity 0.8s ease;
+        }
+        #backdrop.show { opacity: 1; }
+
+        /* ---------- PHASE 1: RESULT ANIMATION ---------- */
+        #result {
+            position: absolute; inset: 0;
+            transition: opacity 0.8s ease;
+        }
+        #result.fade-out { opacity: 0; }
+
+        .card {
+            opacity: 0;
+            transform: scale(0.6) translateY(30px);
+            transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+        .card.show { opacity: 1; transform: scale(1) translateY(0); }
+        .card.static { opacity: 1; transform: none; transition: none; }
+
+        @keyframes winnerPulse {
+            0%, 100% { box-shadow: 0 0 30px rgba(230, 255, 26, 0.5); }
+            50%      { box-shadow: 0 0 70px rgba(230, 255, 26, 0.9); }
+        }
+        .winner { animation: winnerPulse 1.6s ease-in-out infinite; }
+
+        #daily {
+            position: absolute;
+            left: 50%;
+            top: 46%;
+            transform: translate(-50%, -50%) scale(1);
+            transition: all 0.9s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        #daily.to-bottom {
+            top: auto;
+            bottom: 3vh;
+            transform: translate(-50%, 0) scale(0.7);
+        }
+
+        #alltime {
+            position: absolute;
+            left: 50%;
+            top: 14%;
+            transform: translateX(-50%);
+            opacity: 0;
+            transition: opacity 0.6s ease;
+        }
+        #alltime.show { opacity: 1; }
+
+        /* ---------- PHASE 2: CREDITS (members scroll) ---------- */
+        #credits {
+            position: absolute; inset: 0;
+            display: flex; justify-content: center;
+            opacity: 0;
+            overflow: hidden;
+        }
+        #credits.show { opacity: 1; }
+
+        @keyframes crawl {
+            0%   { transform: translateY(100vh); }
+            100% { transform: translateY(calc(-1 * var(--content-h, 150vh))); }
+        }
+        #credits-wrapper {
+            position: absolute;
+            width: 100%;
+            max-width: 36rem;
+            display: flex; flex-direction: column; align-items: center;
+            gap: 3rem;
+            padding: 8rem 0;
+            text-align: center;
+            transform: translateY(100vh);
+        }
+        #credits-wrapper.playing {
+            animation: crawl 25s linear forwards;
+        }
+
+        /* ---------- PHASE 3: FINAL (static) ---------- */
+        #final {
+            position: absolute; inset: 0;
+            display: flex;
+            flex-direction: column; align-items: center; justify-content: center;
+            gap: 2rem;
+            padding: 0 1.5rem;
+            opacity: 0;
+            transition: opacity 1.2s ease;
+            pointer-events: none;
+        }
+        #final.show { opacity: 1; }
+    </style>
+</head>
+<body class="relative">
+
+    <div id="backdrop"></div>
+
+    <!-- ============ PHASE 1: RESULT ============ -->
+    <div id="result">
+
+        <!-- All-time top 3 (podium) -->
+        <div id="alltime" class="w-[min(900px,92vw)]">
+            <div class="flex justify-center mb-6">
+                <div class="hud-ribbon bg-gradient-to-r from-[var(--acid)] to-yellow-400 text-black px-8 py-2 font-black italic text-3xl uppercase tracking-tight">
+                    Sang Satria Sedunia
+                </div>
+            </div>
+            <div id="podium" class="flex items-end justify-center gap-6"></div>
+        </div>
+
+        <!-- Daily top 5 -->
+        <div id="daily" class="w-[min(1100px,96vw)]">
+            <div class="flex justify-center mb-4">
+                <div class="hud-ribbon bg-gradient-to-r from-[var(--cyan)] to-sky-400 text-black px-6 py-1.5 font-black italic text-xl uppercase tracking-tight">
+                    Prajurit Hari Ini
+                </div>
+            </div>
+            <div id="daily-row" class="flex justify-center items-stretch gap-4"></div>
+        </div>
+    </div>
+
+    <!-- ============ PHASE 2: CREDITS ============ -->
+    <div id="credits">
+        <div id="credits-wrapper">
+            <div class="flex flex-col items-center gap-2">
+                <span class="hud-badge bg-[var(--acid)] text-[var(--ink)] px-4 py-1 text-xs tracking-widest">⚡ SPECIAL APPRECIATION ⚡</span>
+                <h1 class="text-7xl font-black italic tracking-wider text-[var(--acid)] glow-acid uppercase leading-none">STREAM CREDITS</h1>
+                <div class="w-32 h-1 bg-gradient-to-r from-transparent via-[var(--acid)] to-transparent mt-2"></div>
+            </div>
+
+            <div class="space-y-1">
+                <h2 class="text-3xl font-black italic tracking-widest text-[var(--cyan)] glow-cyan uppercase">COMMUNITY SUPPORTERS</h2>
+                <p class="text-xs font-bold italic text-zinc-400 tracking-widest uppercase">Terima kasih kepada seluruh pementol & kesatria yang telah bergabung</p>
+            </div>
+
+            <div id="members-credit-list" class="grid w-full px-8 gap-4"></div>
+
+            <div class="flex flex-col items-center gap-3 pt-8">
+                <div class="w-24 h-0.5 bg-[var(--acid)] opacity-40 mb-2"></div>
+                <div class="text-4xl font-black italic tracking-wider text-white glow-cyan uppercase">TERIMA KASIH TELAH MENONTON!</div>
+                <div class="hud-badge bg-[var(--red)] text-white px-5 py-1 text-sm font-black tracking-widest uppercase">SAMPAI JUMPA DI LIVE STREAM BERIKUTNYA</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============ PHASE 3: FINAL ============ -->
+    <div id="final">
+        <div class="flex flex-col items-center">
+            <div class="hud-ribbon bg-gradient-to-r from-[var(--acid)] to-yellow-400 text-black px-8 py-2 font-black italic text-2xl uppercase tracking-tight mb-4">
+                Sang Satria Sedunia
+            </div>
+            <div id="final-podium" class="flex items-end justify-center gap-6"></div>
+        </div>
+
+        <div class="flex flex-col items-center w-full">
+            <div class="hud-ribbon bg-gradient-to-r from-[var(--cyan)] to-sky-400 text-black px-6 py-1.5 font-black italic text-xl uppercase tracking-tight mb-4">
+                Prajurit Hari Ini
+            </div>
+            <div id="final-daily" class="flex justify-center items-stretch gap-4"></div>
+            <div id="final-members" class="flex flex-wrap justify-center gap-x-4 gap-y-1 mt-5 max-w-5xl text-xs font-bold italic uppercase tracking-wider text-zinc-400"></div>
+        </div>
+    </div>
+
+    <script>
+        // ================= LIVE DATA =================
+        let daily = [];     // Prajurit Hari Ini (top 5)
+        let allTime = [];   // Sang Satria Sedunia (top 3)
+        let members = [];   // all member names
+
+        async function loadData() {
+            try {
+                const [lbRes, memRes] = await Promise.all([
+                    fetch('/api/leaderboards'),
+                    fetch('/api/members')
+                ]);
+                const lb = await lbRes.json();
+                const mem = await memRes.json();
+
+                daily = (lb.today || []).slice(0, 5);
+                allTime = (lb.all_time || []).slice(0, 3);
+                members = (Array.isArray(mem) ? mem : []).map(m => m.username || m.uniqueId || 'User');
+            } catch (err) {
+                console.error('Failed to load ending data:', err);
+            }
+            renderAll();
+        }
+
+        // ================= TIMING (ms) =================
+        const DAILY_ORDER = [5, 4, 3, 2, 1];   // reveal sequence
+        const DAILY_SLOTS = [5, 3, 1, 2, 4];   // placement left -> right (#1 center)
+        const DAILY_STEP = 900;
+        const MOVE_DELAY = 600;
+        const ALLTIME_ORDER = [3, 2, 1];
+        const ALLTIME_STEP = 1100;
+        const RESULT_HOLD = 2500;              // how long the result stays before fading out
+        const FADE_MS = 800;
+        const CRAWL_PX_PER_SEC = 70;          // scroll speed of the credits
+        const MEMBER_COLUMNS = 3;             // members per row in the credits (1 to 5)
+
+        // ================= HELPERS =================
+        function escapeHtml(str) {
+            return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        function avatarUrl(name) {
+            return `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=000&color=e6ff1a&bold=true`;
+        }
+
+        function dailyCardHtml(v, idPrefix) {
+            const isWinner = v.rank === 1;
+            return `
+                <div id="${idPrefix}${v.rank}" class="card ${isWinner ? 'winner' : ''} bg-zinc-950/90 border-y-2 ${isWinner ? 'border-[var(--acid)]' : 'border-zinc-700'} px-4 py-3 w-[190px] flex flex-col items-center gap-2 transform -skew-x-6">
+                    <div class="transform skew-x-6 flex flex-col items-center gap-2">
+                        <span class="title-font text-2xl ${isWinner ? 'text-[var(--acid)]' : 'text-[var(--cyan)]'}">#${v.rank}</span>
+                        <div class="avatar-oct-frame w-16 h-16">
+                            <div class="avatar-oct-inner"><img src="${v.avatar || avatarUrl(v.username)}" class="w-full h-full object-cover" alt=""></div>
+                        </div>
+                        <p class="text-lg font-black italic uppercase text-white truncate w-full text-center">${escapeHtml(v.username)}</p>
+                        <p class="text-base font-black text-[var(--acid)]">${Number(v.points).toLocaleString('id-ID')} PTS</p>
+                    </div>
+                </div>`;
+        }
+
+        function podiumCardHtml(v, idPrefix) {
+            const isChampion = v.rank === 1;
+            const size = isChampion ? 'w-[260px]' : 'w-[210px]';
+            const avatarSize = isChampion ? 'w-28 h-28' : 'w-20 h-20';
+            return `
+                <div id="${idPrefix}${v.rank}" class="card ${size} flex flex-col items-center">
+                    <span class="title-font ${isChampion ? 'text-6xl text-[var(--acid)]' : 'text-4xl text-[var(--cyan)]'} mb-2">#${v.rank}</span>
+                    <div class="${isChampion ? 'winner' : ''} avatar-oct-frame ${avatarSize}">
+                        <div class="avatar-oct-inner"><img src="${v.avatar || avatarUrl(v.username)}" class="w-full h-full object-cover" alt=""></div>
+                    </div>
+                    <div class="hud-ribbon ${isChampion ? 'bg-[var(--acid)] text-black' : 'bg-zinc-900 text-white border border-zinc-700'} mt-3 px-5 py-2 w-full text-center">
+                        <p class="font-black italic uppercase text-xl truncate">${escapeHtml(v.username)}</p>
+                    </div>
+                    <p class="mt-2 text-xl font-black ${isChampion ? 'text-[var(--acid)]' : 'text-[var(--cyan)]'}">${Number(v.points).toLocaleString('id-ID')} PTS</p>
+                </div>`;
+        }
+
+        // Final-screen cards are always visible (no reveal animation)
+        function asStatic(html) {
+            return html.replace(/class="card /g, 'class="card static ');
+        }
+
+        function slotOrderCards(list, idPrefix) {
+            return DAILY_SLOTS.map(rank => {
+                const v = list.find(x => x.rank === rank);
+                return v ? dailyCardHtml(v, idPrefix) : `<div class="w-[190px]"></div>`;
+            }).join('');
+        }
+
+        function podiumSlot(n, prefix) {
+            const v = allTime.find(x => x.rank === n);
+            return v ? podiumCardHtml(v, prefix) : `<div class="w-[210px]"></div>`;
+        }
+
+        // Safe reveal: skip if the element isn't on the page
+        function showEl(id) {
+            const el = document.getElementById(id);
+            if (el) el.classList.add('show');
+        }
+
+        // ================= RENDER =================
+        function renderAll() {
+            // Phase 1
+            document.getElementById('daily-row').innerHTML = slotOrderCards(daily, 'daily-');
+            const byRank = n => allTime.find(v => v.rank === n);
+            document.getElementById('podium').innerHTML = [2, 1, 3].map(n => podiumSlot(n, 'alltime-')).join('');
+
+            // Phase 2: members in N columns (MEMBER_COLUMNS, clamped to 1-5)
+            const cols = Math.min(5, Math.max(1, MEMBER_COLUMNS));
+            document.getElementById('members-credit-list').style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+            document.getElementById('credits-wrapper').style.maxWidth = cols > 1 ? '96vw' : '36rem';
+
+            document.getElementById('members-credit-list').innerHTML = members.map(name => `
+                <div class="hud-border-box w-full max-w-md py-3 px-6 flex flex-col items-center gap-0.5">
+                    <div class="text-2xl font-black italic tracking-wider text-white">@${escapeHtml(name.toUpperCase())}</div>
+                    <div class="text-xs font-extrabold italic tracking-widest text-[var(--acid)] uppercase">KESATRIA MEMBER</div>
+                </div>`).join('');
+
+            // Phase 3 (static, same boards, members under Prajurit Hari Ini)
+            document.getElementById('final-daily').innerHTML = asStatic(slotOrderCards(daily, 'final-daily-'));
+            document.getElementById('final-podium').innerHTML = asStatic([2, 1, 3].map(n => podiumSlot(n, 'final-alltime-')).join(''));
+            document.getElementById('final-members').innerHTML = members.map(name => `<span>@${escapeHtml(name.toUpperCase())}</span>`).join('');
+        }
+
+        // ================= TIMELINE =================
+        let timers = [];
+        function later(ms, fn) { timers.push(setTimeout(fn, ms)); }
+
+        function reset() {
+            timers.forEach(clearTimeout);
+            timers = [];
+
+            renderAll();
+
+            document.getElementById('backdrop').classList.remove('show');
+            document.getElementById('result').classList.remove('fade-out');
+            document.getElementById('daily').classList.remove('to-bottom');
+            document.getElementById('alltime').classList.remove('show');
+            document.querySelectorAll('#result .card').forEach(el => el.classList.remove('show'));
+
+            const credits = document.getElementById('credits');
+            const wrapper = document.getElementById('credits-wrapper');
+            credits.classList.remove('show');
+            wrapper.classList.remove('playing');
+
+            document.getElementById('final').classList.remove('show');
+        }
+
+        function play() {
+            reset();
+
+            later(200, () => document.getElementById('backdrop').classList.add('show'));
+
+            // 1. Daily reveal 5,4,3,2,1
+            DAILY_ORDER.forEach((rank, i) => {
+                later(800 + i * DAILY_STEP, () => showEl(`daily-${rank}`));
+            });
+            const afterDaily = 800 + DAILY_ORDER.length * DAILY_STEP;
+
+            // 2. Daily moves to bottom
+            later(afterDaily + MOVE_DELAY, () => document.getElementById('daily').classList.add('to-bottom'));
+
+            // 3. All-time podium 3 -> 2 -> 1
+            const afterMove = afterDaily + MOVE_DELAY + 900;
+            ALLTIME_ORDER.forEach((rank, i) => {
+                later(afterMove + i * ALLTIME_STEP, () => {
+                    document.getElementById('alltime').classList.add('show');
+                    showEl(`alltime-${rank}`);
+                });
+            });
+
+            // 4. Hold, then fade the result out
+            const afterPodium = afterMove + (ALLTIME_ORDER.length - 1) * ALLTIME_STEP;
+            const fadeAt = afterPodium + RESULT_HOLD;
+            later(fadeAt, () => document.getElementById('result').classList.add('fade-out'));
+
+            // 5. Credits: members scroll once
+            later(fadeAt + FADE_MS, () => {
+                document.getElementById('credits').classList.add('show');
+                const wrapper = document.getElementById('credits-wrapper');
+                const contentH = wrapper.offsetHeight;   // full height of the credits
+                wrapper.style.setProperty('--content-h', contentH + 'px');
+                wrapper.style.animationDuration = ((window.innerHeight + contentH) / CRAWL_PX_PER_SEC) + 's';
+
+                wrapper.classList.remove('playing');
+                void wrapper.offsetWidth;          // restart the crawl
+                wrapper.classList.add('playing');
+            });
+        }
+
+        // When the crawl finishes, show the final static screen (no animation)
+        document.getElementById('credits-wrapper').addEventListener('animationend', () => {
+            document.getElementById('credits').classList.remove('show');
+            document.getElementById('final').classList.add('show');
+        });
+
+        // Testing: Space = replay everything
+        document.addEventListener('keydown', e => {
+            if (e.code === 'Space') { e.preventDefault(); play(); }
+        });
+
+        // Start on load
+        window.addEventListener('load', async () => {
+            await loadData();
+            play();
+        });
+    </script>
+</body>
+</html>
