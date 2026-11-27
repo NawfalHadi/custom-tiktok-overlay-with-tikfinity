@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gift Jar Guardian - DGCB HUD</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Saira+Extra+Condensed:wght@600;800;900&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --acid: #e6ff1a;
+            --cyan: #00f0ff;
+            --red: #ff2d3d;
+            --lilac: #c8a0ff;
+            --badge-clip: polygon(12% 0, 100% 0, 88% 100%, 0 100%);
+            --ribbon-clip: polygon(0 0, 100% 0, 92% 100%, 0 100%);
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: 'Saira Extra Condensed', 'Arial Narrow', sans-serif;
+            background: transparent;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            user-select: none;
+            color: #fff;
+        }
+
+        .hud-badge {
+            clip-path: var(--badge-clip);
+            font-style: italic;
+            font-weight: 900;
+            text-transform: uppercase;
+        }
+        .hud-ribbon { clip-path: var(--ribbon-clip); }
+
+        /* ---------- HUD (top-left): title + last gift ---------- */
+        #hud {
+            position: absolute;
+            left: 4vw;
+            top: 6vh;
+            width: min(420px, 40vw);
+        }
+        @keyframes fullPulse {
+            0%, 100% { box-shadow: 0 0 18px rgba(230, 255, 26, 0.5); }
+            50%      { box-shadow: 0 0 45px rgba(230, 255, 26, 1); }
+        }
+        #full-badge.show { animation: fullPulse 1.2s ease-in-out infinite; }
+
+        /* ---------- RIGHT STACK: guardian above, jar, progress bar below ---------- */
+        #stage {
+            position: absolute;
+            right: 4vw;
+            bottom: 3vh;
+            width: min(420px, 40vw);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 0.25rem;
+        }
+
+        #guardian {
+            position: relative;
+            width: min(170px, 20vw);
+            transition: transform 1s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        #guardian.hug { transform: translateY(14px) scale(1.05); }
+        #guardian img {
+            width: 100%;
+            height: auto;
+            display: block;
+            transform-origin: 50% 90%;
+        }
+
+        #jar-container {
+            position: relative;
+            width: 100%;
+            height: min(440px, 52vh);
+        }
+        #jar-container canvas { width: 100%; height: 100%; display: block; }
+
+        #progress { width: 100%; }
+        .bar-track {
+            height: 14px;
+            background: rgba(0, 0, 0, 0.6);
+            border: 1px solid rgba(230, 255, 26, 0.5);
+            clip-path: var(--ribbon-clip);
+            overflow: hidden;
+        }
+        .bar-fill {
+            height: 100%;
+            width: 0%;
+            background: linear-gradient(90deg, var(--cyan), var(--acid));
+            transition: width 0.4s ease;
+        }
+
+        /* Moods: swapped on the image by gift size */
+        @keyframes bob {
+            0%, 100% { transform: translateY(0); }
+            50%      { transform: translateY(-8px); }
+        }
+        @keyframes grumble {
+            0%, 100% { transform: translateX(0) rotate(0deg); }
+            20%      { transform: translateX(-6px) rotate(-3deg); }
+            40%      { transform: translateX(6px) rotate(3deg); }
+            60%      { transform: translateX(-4px) rotate(-2deg); }
+            80%      { transform: translateX(4px) rotate(2deg); }
+        }
+        @keyframes hop {
+            0%, 100% { transform: translateY(0) scale(1, 1); }
+            30%      { transform: translateY(-34px) scale(1.04, 0.96); }
+            60%      { transform: translateY(0) scale(1.08, 0.92); }
+        }
+        @keyframes glowPulse {
+            0%, 100% { filter: drop-shadow(0 0 6px rgba(200, 160, 255, 0.5)); }
+            50%      { filter: drop-shadow(0 0 24px rgba(200, 160, 255, 1)); }
+        }
+
+        .idle    { animation: bob 3s ease-in-out infinite; }
+        .grumble { animation: grumble 0.5s ease-in-out 3; }
+        .medium  { animation: bob 2s ease-in-out infinite, glowPulse 1s ease-in-out infinite; }
+        .big     { animation: hop 0.5s ease-out 4, glowPulse 1s ease-in-out infinite; }
+        .hugging { animation: glowPulse 1.6s ease-in-out infinite; }
+
+        /* Full jar: the guardian dances */
+        @keyframes dance {
+            0%   { transform: translateY(0) rotate(0deg) scale(1, 1); }
+            25%  { transform: translateY(-16px) rotate(-8deg) scale(1, 1); }
+            50%  { transform: translateY(0) rotate(0deg) scale(1.06, 0.94); }
+            75%  { transform: translateY(-16px) rotate(8deg) scale(1, 1); }
+            100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+        }
+        .dance { animation: dance 0.9s ease-in-out infinite, glowPulse 1.2s ease-in-out infinite; }
+
+        /* Full-page eggy: grows to the screen when the jar is full */
+        #eggy-page-wrap {
+            position: fixed;
+            left: 50%;
+            top: 50%;
+            width: min(80vw, 140vh);
+            transform: translate(-50%, -50%) scale(0.15);
+            opacity: 0;
+            transition: transform 0.8s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.5s ease;
+            pointer-events: none;
+            z-index: 40;
+        }
+        #eggy-page-wrap.show { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+        #eggy-page-wrap img { width: 100%; height: auto; display: block; }
+
+        /* Flying coins that fly across the whole screen */
+        #fx-layer {
+            position: fixed;
+            inset: 0;
+            pointer-events: none;
+            overflow: hidden;
+            z-index: 50;
+        }
+        .fx-coin {
+            position: absolute;
+            border-radius: 50%;
+            background: radial-gradient(circle at 35% 35%, #fff6b0, #ffc83d 45%, #b8860b);
+            border: 2px solid #8a6408;
+            box-shadow: 0 0 10px rgba(255, 200, 60, 0.8);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- HUD (top-left) -->
+    <div id="hud">
+        <div class="hud-ribbon inline-block bg-gradient-to-r from-[var(--acid)] to-yellow-400 text-black px-5 py-1.5 font-black italic text-2xl uppercase tracking-tight mb-3">
+            Toples Upeti
+        </div>
+        <div class="mt-1 text-base font-bold italic text-white">
+            <span id="last-user" class="text-[var(--acid)]"></span>
+            <span id="last-gift" class="text-zinc-300"></span>
+        </div>
+        <div id="full-badge" class="hidden hud-badge inline-block mt-3 bg-[var(--red)] text-white px-4 py-1 text-lg">
+            Toples Penuh!
+        </div>
+    </div>
+
+    <!-- RIGHT STACK -->
+    <div id="stage">
+        <!-- Character above the jar -->
+        <div id="guardian">
+            <img id="eggy" src="C:\Users\nawfal\Documents\Content\Live\image\eggy.png" alt="Guardian" class="idle">
+        </div>
+
+        <!-- 3D jar -->
+        <div id="jar-container"></div>
+
+        <!-- Progress bar below the jar -->
+        <div id="progress">
+            <div class="bar-track"><div id="bar" class="bar-fill"></div></div>
+            <div class="flex justify-between items-end mt-1">
+                <span class="text-sm font-black italic uppercase tracking-widest text-[var(--cyan)]">Terkumpul</span>
+                <span class="text-2xl font-black italic text-[var(--acid)]"><span id="total">0</span> / <span id="target">500</span></span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Full-page eggy (shown when the jar is full) -->
+    <div id="eggy-page-wrap">
+        <img id="eggy-page" src="C:\Users\nawfal\Documents\Content\Live\image\eggy.png" alt="">
+    </div>
+
+    <script>
+        // ================= SETTINGS =================
+        const TARGET = 500;
+        const MAX_COINS_DROP = 14;
+
+        const COIN_R = 0.24;
+        const COIN_T = 0.06;
+        const COINS_PER_LAYER = 24;
+        const JAR_INNER_R = 1.25;
+        const STACK_LAYERS = 60;
+        const MAX_STACK = COINS_PER_LAYER * STACK_LAYERS;
+
+        // Gift size -> creature mood
+        const MOOD_SMALL_MAX = 10;   // below this: grumble
+        const MOOD_MEDIUM_MAX = 50;  // below this: medium glow; otherwise big hop
+
+        // ================= STATE =================
+        let total = 0;
+        let fillDisplay = 0;
+        let isFull = false;
+        let lastUser = '', lastGift = '';
+
+        // ================= CREATURE =================
+        const eggy = document.getElementById('eggy');
+        const guardian = document.getElementById('guardian');
+        let moodTimer = null;
+
+        function setMood(cls, ms) {
+            clearTimeout(moodTimer);
+            eggy.className = cls;
+            moodTimer = setTimeout(() => { if (!isFull) eggy.className = 'idle'; }, ms);
+        }
+
+        const eggyPageWrap = document.getElementById('eggy-page-wrap');
+        const eggyPage = document.getElementById('eggy-page');
+        let celebrating = false;   // full-page eggy is showing
+        let emptying = false;      // coins are flying out, jar going back to 0
+        let emptyTimer = null;
+
+        function showPageEggy(on) {
+            celebrating = on;
+            eggyPageWrap.classList.toggle('show', on);
+            eggyPage.className = on ? 'dance' : '';
+            guardian.style.opacity = on ? '0' : '1';
+        }
+
+        // Jar reached MAX: celebrate, then throw all coins out
+        function celebrate() {
+            isFull = true;
+            showPageEggy(true);
+            clearInterval(fullFxTimer);
+            fullFxTimer = setInterval(() => burstCoins(10), 180);
+            clearTimeout(emptyTimer);
+            emptyTimer = setTimeout(startEmptying, 5000);
+        }
+
+        function startEmptying() {
+            clearInterval(fullFxTimer);
+            fullFxTimer = null;
+            isFull = false;
+            emptying = true;
+            burstCoins(70);     // all the coins fly out of the jar
+            total = 0;
+            updateHud();
+        }
+
+        // ================= FLYING COINS (anywhere on screen) =================
+        const fxLayer = document.createElement('div');
+        fxLayer.id = 'fx-layer';
+        document.body.appendChild(fxLayer);
+
+        // Starting point: top-center of the jar
+        function jarOrigin() {
+            const r = document.getElementById('jar-container').getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height * 0.2 };
+        }
+
+        function burstCoins(count) {
+            const o = jarOrigin();
+            const span = Math.max(window.innerWidth, window.innerHeight);
+            for (let i = 0; i < count; i++) {
+                const c = document.createElement('div');
+                c.className = 'fx-coin';
+                const size = 18 + Math.random() * 16;
+                c.style.width = c.style.height = size + 'px';
+                c.style.left = (o.x - size / 2) + 'px';
+                c.style.top = (o.y - size / 2) + 'px';
+                fxLayer.appendChild(c);
+
+                const angle = Math.random() * Math.PI * 2;
+                const dist = 120 + Math.random() * span * 0.6;
+                const dx = Math.cos(angle) * dist;
+                const dy = Math.sin(angle) * dist - 140;    // bias upward
+                const spin = Math.random() * 720 - 360;
+
+                const anim = c.animate([
+                    { transform: 'translate(0px, 0px) rotate(0deg) scale(0.4)', opacity: 1 },
+                    { transform: `translate(${dx}px, ${dy}px) rotate(${spin}deg) scale(1)`, opacity: 1, offset: 0.7 },
+                    { transform: `translate(${dx * 1.1}px, ${dy * 1.1 + 220}px) rotate(${spin * 1.3}deg) scale(0.9)`, opacity: 0 }
+                ], { duration: 1600 + Math.random() * 1000, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)' });
+                anim.onfinish = () => c.remove();
+            }
+        }
+
+        let fullFxTimer = null;
+
+        // ================= THREE.JS SCENE =================
+        const container = document.getElementById('jar-container');
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+        camera.position.set(0, 2.4, 10);
+        camera.lookAt(0, -0.2, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setClearColor(0x000000, 0);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        container.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+        const key = new THREE.DirectionalLight(0xffffff, 1.0);
+        key.position.set(4, 6, 6);
+        scene.add(key);
+        const rim = new THREE.PointLight(0xe6ff1a, 0.8, 20);
+        rim.position.set(-3, 0, 4);
+        scene.add(rim);
+
+        const jar = new THREE.Group();
+        scene.add(jar);
+
+        const BOTTOM_Y = -2.1;
+        const profile = [
+            new THREE.Vector2(0.0, BOTTOM_Y),
+            new THREE.Vector2(1.0, BOTTOM_Y),
+            new THREE.Vector2(1.5, -1.8),
+            new THREE.Vector2(1.7, -1.1),
+            new THREE.Vector2(1.7, 0.8),
+            new THREE.Vector2(1.4, 1.5),
+            new THREE.Vector2(1.1, 1.8),
+            new THREE.Vector2(1.1, 2.0),
+            new THREE.Vector2(1.3, 2.0)
+        ];
+        const glassMat = new THREE.MeshPhysicalMaterial({
+            color: 0xbfe9ff, transparent: true, opacity: 0.18,
+            roughness: 0.05, clearcoat: 1, side: THREE.DoubleSide, depthWrite: false
+        });
+        jar.add(new THREE.Mesh(new THREE.LatheGeometry(profile, 64), glassMat));
+
+        const lid = new THREE.Mesh(
+            new THREE.CylinderGeometry(1.4, 1.4, 0.45, 48),
+            new THREE.MeshStandardMaterial({ color: 0x1a1a22, metalness: 0.7, roughness: 0.3 })
+        );
+        lid.position.y = 2.3;
+        jar.add(lid);
+
+        // ================= COINS =================
+        const coinMat = new THREE.MeshStandardMaterial({
+            color: 0xffc83d, metalness: 0.85, roughness: 0.25,
+            emissive: 0xffaa00, emissiveIntensity: 0.05
+        });
+        const coinGeo = new THREE.CylinderGeometry(COIN_R, COIN_R, COIN_T, 28);
+
+        const stack = new THREE.InstancedMesh(coinGeo, coinMat, MAX_STACK);
+        stack.count = 0;
+        jar.add(stack);
+
+        const tmpMatrix = new THREE.Matrix4();
+        const tmpPos = new THREE.Vector3();
+        const tmpScale = new THREE.Vector3(1, 1, 1);
+        for (let i = 0; i < MAX_STACK; i++) {
+            const layer = Math.floor(i / COINS_PER_LAYER);
+            const r = JAR_INNER_R * Math.sqrt(Math.random());
+            const a = Math.random() * Math.PI * 2;
+            tmpPos.set(Math.cos(a) * r, BOTTOM_Y + 0.05 + COIN_T / 2 + layer * COIN_T, Math.sin(a) * r);
+            const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+                (Math.random() - 0.5) * 0.35,
+                Math.random() * Math.PI * 2,
+                (Math.random() - 0.5) * 0.35
+            ));
+            tmpMatrix.compose(tmpPos, q, tmpScale);
+            stack.setMatrixAt(i, tmpMatrix);
+        }
+        stack.instanceMatrix.needsUpdate = true;
+
+        function stackTopY(count) {
+            if (count <= 0) return BOTTOM_Y + 0.05;
+            return BOTTOM_Y + 0.05 + Math.ceil(count / COINS_PER_LAYER) * COIN_T;
+        }
+
+        const falling = [];
+        function spawnCoins(count, fromX = 0, fromY = 2.9) {
+            for (let i = 0; i < count; i++) {
+                const c = new THREE.Mesh(coinGeo, coinMat);
+                c.position.set(fromX + (Math.random() - 0.5) * 1.6, fromY + Math.random() * 0.4, (Math.random() - 0.5) * 1.6);
+                c.rotation.set(Math.random() * 0.5, Math.random() * Math.PI * 2, Math.random() * 0.5);
+                c.userData.vy = 0;
+                scene.add(c);
+                falling.push(c);
+            }
+        }
+
+        // ================= RESIZE =================
+        function resize() {
+            const w = container.clientWidth;
+            const h = container.clientHeight;
+            renderer.setSize(w, h, false);
+            camera.aspect = w / h;
+            camera.updateProjectionMatrix();
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // ================= LOOP =================
+        const clock = new THREE.Clock();
+        function animate() {
+            requestAnimationFrame(animate);
+            const dt = Math.min(clock.getDelta(), 0.05);
+            const t = clock.elapsedTime;
+
+            const targetFill = total / TARGET;
+            fillDisplay += (targetFill - fillDisplay) * Math.min(1, dt * 2.5);
+
+            stack.count = Math.round(fillDisplay * MAX_STACK);
+            const top = stackTopY(stack.count);
+
+            jar.rotation.y = Math.sin(t * 0.6) * 0.25;
+            jar.rotation.x = -0.08;
+
+            coinMat.emissiveIntensity = isFull ? 0.25 + 0.2 * Math.sin(t * 4) : 0.05;
+
+            // Jar is empty again: the full-page eggy shrinks back to the small one
+            if (emptying && fillDisplay < 0.01) {
+                emptying = false;
+                showPageEggy(false);
+            }
+
+            for (let i = falling.length - 1; i >= 0; i--) {
+                const c = falling[i];
+                c.userData.vy -= 9 * dt;
+                c.position.y += c.userData.vy * dt;
+                if (c.position.y <= top + COIN_T) {
+                    scene.remove(c);
+                    falling.splice(i, 1);
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        // ================= GIFT LOGIC =================
+        function updateHud() {
+            document.getElementById('total').textContent = total;
+            document.getElementById('target').textContent = TARGET;
+            document.getElementById('bar').style.width = Math.min(100, (total / TARGET) * 100) + '%';
+            document.getElementById('last-user').textContent = lastUser ? `@${lastUser.toUpperCase()} ` : '';
+            document.getElementById('last-gift').textContent = lastGift;
+
+            const badge = document.getElementById('full-badge');
+            badge.classList.toggle('hidden', !isFull);
+            badge.classList.toggle('show', isFull);
+        }
+
+        function onGift({ username, coins, giftName }) {
+            if (isFull || emptying || coins <= 0) return;
+
+            total = Math.min(TARGET, total + coins);
+            lastUser = username || '';
+            lastGift = giftName ? `mengirim ${giftName} x${coins}` : `mengirim ${coins} koin`;
+
+            // Creature reacts to gift size
+            if (coins < MOOD_SMALL_MAX) {
+                setMood('grumble', 1600);
+            } else if (coins < MOOD_MEDIUM_MAX) {
+                setMood('medium', 2600);
+            } else {
+                setMood('big', 2200);
+                // Big gift: the guardian tosses a few extra coins into the jar
+                setTimeout(() => spawnCoins(8, -1.2, 1.8), 350);
+            }
+
+            spawnCoins(Math.min(MAX_COINS_DROP, Math.max(2, Math.ceil(coins / 2))));
+            burstCoins(Math.min(24, 4 + Math.ceil(coins / 3)));
+
+            if (total >= TARGET) celebrate();
+            updateHud();
+        }
+
+        function resetJar() {
+            clearTimeout(emptyTimer);
+            clearInterval(fullFxTimer);
+            fullFxTimer = null;
+            total = 0;
+            isFull = false;
+            emptying = false;
+            lastUser = '';
+            lastGift = '';
+            showPageEggy(false);
+            updateHud();
+        }
+
+        // ================= LIVE =================
+        const socket = io();
+        socket.on('jar_gift', onGift);
+        socket.on('jar_reset', resetJar);
+
+        // Testing: Space = random demo gift, R = reset, keys 1-5 = preset coin amounts
+        const DEMO = [
+            { username: 'LangitTerang', giftName: 'Rose', coins: 1 },
+            { username: 'KesatriaBiru', giftName: 'Galaxy', coins: 10 },
+            { username: 'DewiSenja', giftName: 'Lion', coins: 60 }
+        ];
+        const COIN_PRESETS = { '1': 1, '2': 5, '3': 10, '4': 20, '5': 50 };
+
+        document.addEventListener('keydown', e => {
+            if (e.code === 'Space') { e.preventDefault(); onGift(DEMO[Math.floor(Math.random() * DEMO.length)]); }
+            if (e.key.toLowerCase() === 'r') resetJar();
+            if (COIN_PRESETS[e.key]) {
+                onGift({ username: 'TestViewer', giftName: 'Test Coin', coins: COIN_PRESETS[e.key] });
+            }
+        });
+
+        updateHud();
+    </script>
+</body>
+</html>
