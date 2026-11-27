@@ -46,5 +46,5 @@ def get_leaderboards():
     """Both boards in one dict, ready to send to the overlay."""
     return {
         "all_time": get_all_time_top(),
-        "today": get_today_top(),
+        "today": get_today_top(5),
     }
