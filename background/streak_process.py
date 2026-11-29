@@ -1,43 +1,51 @@
-import csv
+from collections import defaultdict, deque
+import logging
+import threading
 import time
-from datetime import datetime
 
-from utils.config import BASE_DIR
+from utils.config import STREAK_WINDOW
 
-CSV_DIR = BASE_DIR / "bin"
-CSV_PATH = CSV_DIR / "gift_streaks.csv"
-CSV_HEADER = ["username", "coin", "gifted_at"]
-STREAK_WINDOW = 5.0  # seconds
+logger = logging.getLogger(__name__)
 
-
-def init_csv_storage():
-    CSV_DIR.mkdir(parents=True, exist_ok=True)
-    if not CSV_PATH.exists():
-        with open(CSV_PATH, mode="w", newline="", encoding="utf-8") as f:
-            csv.writer(f).writerow(CSV_HEADER)
+_streak_lock = threading.Lock()
+_user_streaks = defaultdict(deque)  # { username: deque[(timestamp, coins)] }
 
 
-def log_and_calculate_streak(username, diamond_count, repeat_count):
-    init_csv_storage()
-    now_ts = time.time()
-    now_iso = datetime.now().isoformat()
-    coin_value = int(diamond_count) * int(repeat_count)
+def _prune_expired(now_ts):
+    """Remove entries older than STREAK_WINDOW and drop empty user keys."""
+    cutoff = now_ts - STREAK_WINDOW
+    empty_users = []
+    for user, entries in _user_streaks.items():
+        while entries and entries[0][0] < cutoff:
+            entries.popleft()
+        if not entries:
+            empty_users.append(user)
+    for user in empty_users:
+        del _user_streaks[user]
 
-    with open(CSV_PATH, mode="a", newline="", encoding="utf-8") as f:
-        csv.writer(f).writerow([username, coin_value, now_iso])
 
-    active_streak_coins = 0
-    with open(CSV_PATH, mode="r", newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            if row["username"] != username:
-                continue
-            try:
-                row_ts = datetime.fromisoformat(row["gifted_at"]).timestamp()
-                if now_ts - row_ts <= STREAK_WINDOW:
-                    active_streak_coins += int(row["coin"])
-            except (KeyError, ValueError):
-                continue
+def log_and_calculate_streak(username, diamond_count, repeat_count, now_ts=None):
+    """Record a gift in the sliding 5-second window and return the user's window total."""
+    ts = time.time() if now_ts is None else now_ts
+    coin_value = max(0, int(diamond_count)) * max(1, int(repeat_count))
 
-    print(f"-> [STREAK LOGGED] @{username} added {coin_value} coins. "
-          f"5s Window Total: {active_streak_coins} coins.")
+    with _streak_lock:
+        _prune_expired(ts)
+        entries = _user_streaks[username]
+        entries.append((ts, coin_value))
+        active_streak_coins = sum(coins for _, coins in entries)
+
+    logger.info(
+        "[STREAK] @%s added %d coins. %.0fs window total: %d coins.",
+        username,
+        coin_value,
+        STREAK_WINDOW,
+        active_streak_coins,
+    )
     return active_streak_coins
+
+
+def reset_streaks():
+    """Clear in-memory streak state (primarily for tests)."""
+    with _streak_lock:
+        _user_streaks.clear()
