@@ -1,7 +1,10 @@
- __pycache__/
+__pycache__/
 *.pyc
 .env
 *.db
+*.db-wal
+*.db-shm
 *.csv
+*.exe
 backup/
 datas/pending_registrations.json
