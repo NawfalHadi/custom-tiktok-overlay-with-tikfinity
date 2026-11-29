@@ -1,44 +1,35 @@
+from datetime import datetime
+import logging
 import threading
 import time
-import csv
-from pathlib import Path
-from datetime import datetime
 
-from utils.extensions import socketio
-
-from controller.points_controlller import get_leaderboards
+from controller.points_controller import get_leaderboards
 from utils.config import (
     ACTIVITY_TIMEOUT,
     CHAT_POINT_REWARD,
     COIN_TO_POINT_MULTIPLIER,
     COOLDOWN_SECONDS,
     DAILY_POINT_REWARD,
+    LEADERBOARD_INTERVAL,
     MIN_MESSAGE_LENGTH,
     WATCH_TIME_INTERVAL,
     WATCH_TIME_REWARD,
-    LEADERBOARD_INTERVAL,
 )
 from utils.db import (
+    add_daily_points,
     add_points,
     db_connection,
     find_viewer,
+    get_or_create_viewer,
     member_multiplier,
 )
-from utils.socket import create_client, run_forever
+from utils.extensions import socketio
 
-LABEL = "POINT PROCESSOR"
-BIN_DIR = Path(__file__).resolve().parent.parent / "bin"
-BIN_DIR.mkdir(exist_ok=True)
+logger = logging.getLogger(__name__)
 
-daily_lock = threading.Lock()
-daily_points = {}        # { "username": points earned today }
-daily_file_date = None 
-
-sio = create_client(LABEL)
-
-last_chat_times = {}
-active_viewers = {}  # { "username": last_activity_timestamp }
-viewer_lock = threading.Lock()
+_state_lock = threading.Lock()
+last_chat_times = {}  # { username: last_chat_point_timestamp }
+active_viewers = {}   # { username: last_activity_timestamp }
 
 
 def gift_tier(coin_value):
@@ -51,52 +42,33 @@ def gift_tier(coin_value):
         return "large gift", 1.2
     return "special gift", 1.4
 
-def record_daily_points(username, points):
-    """Add points to today's tally and rewrite the day's CSV."""
-    global daily_points, daily_file_date
-    if points <= 0:
-        return
 
-    today = datetime.now().strftime("%Y-%m-%d")
-    path = BIN_DIR / f"prajurit_points_daily_{today}.csv"
-
-    with daily_lock:
-        # New day (or first run): load the existing file so restarts don't lose counts
-        if daily_file_date != today:
-            daily_points = {}
-            if path.exists():
-                with open(path, encoding="utf-8") as f:
-                    for row in csv.DictReader(f):
-                        daily_points[row["username"]] = int(row["points_today"])
-            daily_file_date = today
-
-        daily_points[username] = daily_points.get(username, 0) + points
-
-        with open(path, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            writer.writerow(["username", "points_today"])
-            for user, pts in sorted(daily_points.items(), key=lambda x: x[1], reverse=True):
-                writer.writerow([user, pts])
-
-def award_points(username, coin_value, gift_multiplier=1.0):
+def award_points(username, coin_value, gift_multiplier=1.0, profile_url=""):
     with db_connection() as conn:
-        viewer = find_viewer(conn, username)
+        viewer = get_or_create_viewer(conn, username, profile_url)
         if viewer is None:
-            return
+            return 0
 
         viewer_id, _, is_member = viewer
-        points = int(coin_value * COIN_TO_POINT_MULTIPLIER
-                     * member_multiplier(is_member) * gift_multiplier)
-        
-        add_points(conn, viewer_id, points)
-        record_daily_points(username, points)
+        points = int(
+            coin_value
+            * COIN_TO_POINT_MULTIPLIER
+            * member_multiplier(is_member)
+            * gift_multiplier
+        )
+        if points > 0:
+            add_points(conn, viewer_id, points)
+            add_daily_points(conn, viewer_id, points)
+        return points
+
 
 def award_chat_points(username):
     now = time.time()
-    last = last_chat_times.get(username)
-    if last is not None and now - last < COOLDOWN_SECONDS:
-        return False
-    last_chat_times[username] = now
+    with _state_lock:
+        last = last_chat_times.get(username)
+        if last is not None and now - last < COOLDOWN_SECONDS:
+            return False
+        last_chat_times[username] = now
 
     with db_connection() as conn:
         viewer = find_viewer(conn, username)
@@ -106,19 +78,20 @@ def award_chat_points(username):
         viewer_id, _, is_member = viewer
         points = int(CHAT_POINT_REWARD * member_multiplier(is_member))
         add_points(conn, viewer_id, points)
-        record_daily_points(username, points)
+        add_daily_points(conn, viewer_id, points)
     return True
+
 
 def handle_daily_checkin(username):
     today = datetime.now().strftime("%Y-%m-%d")
     with db_connection() as conn:
         viewer = find_viewer(conn, username)
         if viewer is None:
-            return
+            return False
 
         viewer_id, last_claim, is_member = viewer
         if last_claim == today:
-            return
+            return False
 
         points = int(DAILY_POINT_REWARD * member_multiplier(is_member))
         conn.execute(
@@ -126,56 +99,84 @@ def handle_daily_checkin(username):
             (today, viewer_id),
         )
         add_points(conn, viewer_id, points)
-        record_daily_points(username, points)
-    print(f"-> [DAILY CHECK-IN] @{username} mendapat {points} poin absen.")
+        add_daily_points(conn, viewer_id, points, day=today)
+    logger.info("[DAILY CHECK-IN] @%s earned %d points.", username, points)
+    return True
+
 
 def record_activity(username):
-    with viewer_lock:
+    with _state_lock:
         active_viewers[username] = time.time()
 
+
+def _prune_and_get_eligible(now):
+    """Prune expired entries from active_viewers & last_chat_times and return active usernames."""
+    with _state_lock:
+        stale_viewers = [u for u, ts in active_viewers.items() if now - ts > ACTIVITY_TIMEOUT]
+        for u in stale_viewers:
+            del active_viewers[u]
+
+        stale_chats = [u for u, ts in last_chat_times.items() if now - ts > COOLDOWN_SECONDS * 2]
+        for u in stale_chats:
+            del last_chat_times[u]
+
+        return list(active_viewers.keys())
+
+
 def watch_time_worker():
-    """Periodically award passive points to recently active viewers."""
+    """Periodically award passive points to recently active viewers in a single batched query."""
     while True:
         time.sleep(WATCH_TIME_INTERVAL)
         now = time.time()
-
-        with viewer_lock:
-            eligible = [
-                user for user, last_seen in active_viewers.items()
-                if now - last_seen <= ACTIVITY_TIMEOUT
-            ]
+        eligible = _prune_and_get_eligible(now)
         if not eligible:
             continue
 
-        print(f"-> [WATCH TIME] Membagikan poin pasif ke {len(eligible)} penonton aktif...")
-        with db_connection() as conn:
-            for username in eligible:
-                try:
-                    viewer = find_viewer(conn, username)
-                    if viewer:
-                        viewer_id, _, is_member = viewer
-                        points = int(WATCH_TIME_REWARD * member_multiplier(is_member))
-                        add_points(conn, viewer_id, points)
-                        record_daily_points(username, points)
-                except Exception as error:
-                    print(f"-> [WATCH TIME ERROR] Gagal memberi poin ke @{username}: {error}")
-        print("-> [WATCH TIME] Poin pasif berhasil dibagikan.")
+        today = datetime.now().strftime("%Y-%m-%d")
+        logger.info("[WATCH TIME] Awarding passive points to %d active viewers...", len(eligible))
+        try:
+            with db_connection() as conn:
+                placeholders = ",".join("?" for _ in eligible)
+                lower_names = [u.lower() for u in eligible]
+                rows = conn.execute(
+                    f"""
+                    SELECT v.id, EXISTS(
+                        SELECT 1 FROM tb_members AS m WHERE m.id_viewer = v.id
+                    ) AS is_member
+                    FROM tb_viewers AS v
+                    WHERE LOWER(v.username) IN ({placeholders})
+                    """,
+                    lower_names,
+                ).fetchall()
+
+                for viewer_id, is_member in rows:
+                    points = int(WATCH_TIME_REWARD * member_multiplier(is_member))
+                    add_points(conn, viewer_id, points)
+                    add_daily_points(conn, viewer_id, points, day=today)
+        except Exception:
+            logger.exception("[WATCH TIME ERROR] Failed to award passive points")
+
 
 def leaderboard_worker():
-    """Every 2 minutes, build both leaderboards and push them to the overlay."""
+    """Periodically build both leaderboards and push them to the overlay."""
     while True:
         time.sleep(LEADERBOARD_INTERVAL)
         try:
             socketio.emit("leaderboard_update", get_leaderboards())
-        except Exception as error:
-            print(f"-> [LEADERBOARD ERROR] {error}")
+        except Exception:
+            logger.exception("[LEADERBOARD ERROR] Failed to push leaderboard update")
 
-@sio.on("tiktok_event")
-def handle_tiktok_event(res):
+
+def process_point_event(res):
+    """Handle point-earning TikTok events in-process."""
+    if not res:
+        return
+
     try:
         event_type = res.get("event")
         data = res.get("data") or {}
         username = data.get("uniqueId") or data.get("nickname") or "User"
+        profile_url = data.get("profilePictureUrl") or ""
 
         if username != "User":
             record_activity(username)
@@ -183,8 +184,8 @@ def handle_tiktok_event(res):
         if event_type == "gift":
             coin_value = int(data.get("diamondCount", 0))
             label, gift_multiplier = gift_tier(coin_value)
-            award_points(username, coin_value, gift_multiplier)
-            print(f"-> [POINT PROCESSOR] {username} sent a {label} ({coin_value} coins)")
+            award_points(username, coin_value, gift_multiplier, profile_url=profile_url)
+            logger.info("[POINT PROCESSOR] %s sent a %s (%d coins)", username, label, coin_value)
 
         elif event_type in ("chat", "comment"):
             message = data.get("comment") or data.get("message") or ""
@@ -193,25 +194,22 @@ def handle_tiktok_event(res):
             if msg_clean in ("!daily", "!absen"):
                 handle_daily_checkin(username)
             elif msg_clean.startswith("!"):
-                pass  # other commands earn no points
+                pass
             elif len(message.strip()) >= MIN_MESSAGE_LENGTH:
                 if award_chat_points(username):
-                    print(f"-> [CHAT POINT] @{username} mendapat poin aktif chat.")
+                    logger.debug("[CHAT POINT] @%s earned active chat points.", username)
 
         elif event_type in ("follow", "member"):
-            print(f"-> [STREAM EVENT] @{username} melakukan {event_type}.")
+            logger.debug("[STREAM EVENT] @%s triggered %s.", username, event_type)
 
     except (TypeError, ValueError) as error:
-        print(f"-> [POINT PROCESSOR] Invalid value: {error}")
-    except Exception as error:
-        print(f"-> [POINT PROCESSOR] Failed to process event: {error}")
-
-def run_point_inspector():
-    threading.Thread(target=watch_time_worker, daemon=True).start()
-    threading.Thread(target=leaderboard_worker, daemon=True).start()
-    print("-> [WATCH TIME WORKER] Background thread aktif.")
-    run_forever(sio, LABEL)
+        logger.warning("[POINT PROCESSOR] Invalid value: %s", error)
+    except Exception:
+        logger.exception("[POINT PROCESSOR] Failed to process event")
 
 
-if __name__ == "__main__":
-    run_point_inspector()
+def start_point_workers():
+    """Start periodic background workers (watch-time + leaderboard pusher)."""
+    threading.Thread(target=watch_time_worker, name="watch-time-worker", daemon=True).start()
+    threading.Thread(target=leaderboard_worker, name="leaderboard-worker", daemon=True).start()
+    logger.info("[POINT PROCESSOR] Watch-time and leaderboard workers started.")

@@ -1,22 +1,24 @@
+import logging
+import threading
 import time
-from utils.extensions import socketio
-import requests
 
-
-from utils.config import MEMBER_GIFT_ID, SERVER_URL
-from utils.db import create_viewer, db_connection, find_viewer, find_viewer_detail, update_profile_picture_viewer
-from utils.socket import create_client, run_forever
 from controller.auth_controller import verify_code_from_tiktok
+from utils.config import MEMBER_GIFT_ID, USER_COOLDOWN
+from utils.db import (
+    db_connection,
+    find_viewer_detail,
+    get_or_create_viewer,
+    update_profile_picture_viewer,
+)
+from utils.extensions import socketio
 
-LABEL = "MESSAGE PROCESS"
+logger = logging.getLogger(__name__)
+
 DEFAULT_AVATAR = "https://via.placeholder.com/150"
-POINTS_TRIGGER_URL = f"{SERVER_URL}/api/trigger/points"
 
-sio = create_client(LABEL)
+_cooldown_lock = threading.Lock()
+points_cooldown = {}  # { username: timestamp }
 
-# Cooldown tracking: { username: timestamp }
-points_cooldown = {}
-COOLDOWN_DURATION = 10  # Waktu tenggang (10 seconds per user)
 
 def emit_comment(data, user, avatar):
     """Send a chat message, with emotes and badges, to the moderator panel."""
@@ -29,6 +31,7 @@ def emit_comment(data, user, avatar):
         "segments": build_segments(msg, build_emotes(data)),
         "badges": build_badges(data),
     })
+
 
 def build_emotes(data):
     """Collect emote images and their positions in the message."""
@@ -72,120 +75,109 @@ def build_badges(data):
         badges.append(f"LV {data['gifterLevel']}")
     return badges
 
+
 def join_viewer(user, profile_url):
-    """Save a viewer and initialize their stats unless they already exist."""
+    """Ensure a viewer and their stats row exist in SQLite."""
     try:
-        print(f"-> [SOCKET.IO COMMAND] Registering viewer '{user}'...")
         with db_connection() as conn:
-            if find_viewer(conn, user):
-                print(f"-> [!] Username '{user}' already exists in database. Ignored.")
-                return
-            create_viewer(conn, user, profile_url)
-        print(f"-> [SUCCESS] Saved new viewer from Socket.IO event: '{user}'")
-    except Exception as error:
-        print(f"-> [DATABASE ERROR] {error}")
+            get_or_create_viewer(conn, user, profile_url)
+    except Exception:
+        logger.exception("[DATABASE ERROR] Failed to register viewer '%s'", user)
+
 
 def change_profile_picture(user, new_profile_url):
-    """Update a viewer's profile picture in the database."""
+    """Update a viewer's profile picture in the database (once per day)."""
     try:
         with db_connection() as conn:
-            update_profile_picture_viewer(conn, user, new_profile_url)
-        print(f"-> [SUCCESS] Updated profile picture for '{user}'")
-    except Exception as error:
-        print(f"-> [DATABASE ERROR] Failed to update profile picture for '{user}': {error}")
+            updated = update_profile_picture_viewer(conn, user, new_profile_url)
+        if updated:
+            logger.info("[PROFILE PIC] Updated profile picture for '%s'", user)
+    except Exception:
+        logger.exception("[DATABASE ERROR] Failed to update profile picture for '%s'", user)
+
+
+def _prune_cooldowns(now):
+    cutoff = now - USER_COOLDOWN
+    stale = [u for u, ts in points_cooldown.items() if ts < cutoff]
+    for u in stale:
+        del points_cooldown[u]
+
 
 def handle_points_command(user, profile_url):
     current_time = time.time()
-    
-    # 1. Waktu Tenggang (Cooldown) Check
-    if user in points_cooldown:
-        elapsed = current_time - points_cooldown[user]
-        if elapsed < COOLDOWN_DURATION:
-            remaining = int(COOLDOWN_DURATION - elapsed)
-            print(f"-> [POINTS COOLDOWN] @{user} must wait {remaining}s before checking points again.")
+
+    with _cooldown_lock:
+        if len(points_cooldown) > 500:
+            _prune_cooldowns(current_time)
+        last_used = points_cooldown.get(user)
+        if last_used is not None and (current_time - last_used) < USER_COOLDOWN:
+            remaining = int(USER_COOLDOWN - (current_time - last_used))
+            logger.debug("[POINTS COOLDOWN] @%s must wait %ds.", user, remaining)
             return
+        points_cooldown[user] = current_time
 
-    # Update cooldown timestamp
-    points_cooldown[user] = current_time
-
-    # 2. Fetch viewer points and profile picture using db.py
     points = 0
     avatar = profile_url
     try:
         with db_connection() as conn:
             row = find_viewer_detail(conn, user)
             if row:
-                # row schema: (id, username, profile_picture_url, points)
                 avatar = row[2] or profile_url
                 points = row[3] if row[3] is not None else 0
-    except Exception as error:
-        print(f"-> [DATABASE ERROR] Failed to get points for '{user}': {error}")
+    except Exception:
+        logger.exception("[DATABASE ERROR] Failed to get points for '%s'", user)
 
-    print(f"-> [POINTS CHECK SUCCESS] @{user} has {points} points. Triggering banner.")
+    logger.info("[POINTS CHECK] @%s has %d points. Triggering banner.", user, points)
+    socketio.emit("trigger_points_check", {
+        "username": user,
+        "points": points,
+        "avatarUrl": avatar,
+    })
 
-    try:
-        requests.post(
-            POINTS_TRIGGER_URL,
-            json={
-                "username": user,
-                "points": points,
-                "avatarUrl": avatar,
-            },
-            timeout=2.0,
-        )
-    except requests.RequestException as error:
-        print(f"-> [POINTS HTTP ERROR] {error}")
 
-@sio.on("tiktok_event")
-def on_tiktok_event(res):
+def process_message_event(res):
+    """Handle chat, follow, gift registration, and member events in-process."""
     if not res:
         return
 
     event = res.get("event")
     data = res.get("data") or {}
-    profile_url = data.get("profilePictureUrl", DEFAULT_AVATAR)
+    profile_url = data.get("profilePictureUrl") or DEFAULT_AVATAR
     user = data.get("uniqueId") or data.get("nickname") or "User"
 
     if event == "chat":
         msg = data.get("comment", "")
-        print(f"-> [SOCKET.IO CHAT] {user}: {msg}")
+        logger.debug("[CHAT] %s: %s", user, msg)
         emit_comment(data, user, profile_url)
 
-        if "!join" in msg.lower():
+        msg_stripped = msg.strip()
+        msg_lower = msg_stripped.lower()
+
+        if "!join" in msg_lower:
             join_viewer(user, profile_url)
 
-        if msg.strip().startswith("!verify"):
-            parts = msg.strip().split()
+        if msg_lower.startswith("!verify"):
+            parts = msg_stripped.split()
             if len(parts) >= 2:
-                print(f"-> [VERIFY COMMAND] Dari @{user}: {msg}")
-                verify_code_from_tiktok(user, parts[1])
+                logger.info("[VERIFY COMMAND] From @%s", user)
+                verify_code_from_tiktok(user, parts[1], profile_url=profile_url)
 
-        if msg.strip().startswith("!points") or msg.strip().startswith("!poin"):
-            print(f"-> [POINTS COMMAND] Dari @{user}: {msg}")
+        if msg_lower.startswith("!points") or msg_lower.startswith("!poin"):
             handle_points_command(user, profile_url)
 
-        if msg.strip().startswith("!refimg") or msg.strip().startswith("!update"):
-            print(f"-> [REFRESH COMMAND] Dari @{user}: {msg}")
+        if msg_lower.startswith("!refimg") or msg_lower.startswith("!update"):
             change_profile_picture(user, profile_url)
 
     elif event == "follow":
         if data.get("uniqueId"):
-            print(f"-> [SOCKET.IO FOLLOW] '{user}' followed.")
+            logger.info("[FOLLOW] '%s' followed.", user)
             join_viewer(user, profile_url)
 
     elif event == "gift":
-        gift_id = data.get("giftId")
-        if gift_id == MEMBER_GIFT_ID:
-            print(f"-> [SOCKET.IO GIFT] '{user}' sent gift ID {gift_id}.")
+        if data.get("giftId") == MEMBER_GIFT_ID:
+            logger.info("[GIFT] '%s' sent member gift ID %s.", user, MEMBER_GIFT_ID)
         join_viewer(user, profile_url)
 
     elif event == "member":
         if data.get("uniqueId"):
-            print(f"-> [SOCKET.IO MEMBER] '{user}' joined the stream.")
-
-def run_message_process():
-    run_forever(sio, LABEL)
-
-
-if __name__ == "__main__":
-    run_message_process()
+            logger.debug("[MEMBER] '%s' joined the stream.", user)
