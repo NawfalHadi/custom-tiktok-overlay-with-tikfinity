@@ -2,8 +2,8 @@ import threading
 
 from flask import Blueprint, jsonify, render_template, request
 
+from utils.auth import role_required, roles_allowed
 from utils.extensions import socketio
-from routes.dashboard_routes import role_required
 
 news_bp = Blueprint("news", __name__)
 
@@ -12,22 +12,22 @@ TRANSITION_DURATION = 3.6
 
 
 @news_bp.route("/admin/news")
-@role_required(1)
+@roles_allowed(1)
 def news_panel():
     """News input panel (news-panel.html)."""
-    return render_template("templates/controls/news-panel.html")
+    return render_template("controls/news-panel.html")
 
 
 @news_bp.route("/news-transition")
 def news_transition_page():
     """Transition source for OBS (news-transition.html)."""
-    return render_template("templates/overlay/news-transition.html")
+    return render_template("overlay/news-transition.html")
 
 
 @news_bp.route("/news-overlay")
 def news_overlay_page():
-    """Presenter overlay source for OBS (news-overlay.html)."""
-    return render_template("templates/overlay/news.html")
+    """Presenter overlay source for OBS (news.html)."""
+    return render_template("overlay/news.html")
 
 
 @news_bp.route("/api/admin/news", methods=["POST"])
@@ -37,7 +37,7 @@ def api_submit_news():
     Submit a news item (Role 1 only).
     Flow: news_transition -> (after animation) news_overlay.
     """
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
 
     text = (data.get("text") or "").strip()
     subtext = (data.get("subtext") or "").strip()
@@ -50,18 +50,19 @@ def api_submit_news():
     if not transition_image:
         return jsonify({"success": False, "message": "Transition image wajib diisi!"}), 400
 
-    # 1. Play transition (image only)
     socketio.emit("news_transition", {"image": transition_image})
 
-    # 2. After the transition finishes, show the overlay
     overlay_payload = {
         "text": text,
         "subtext": subtext,
         "image": overlay_image,
         "title": highlight_text,
     }
-    threading.Timer(TRANSITION_DURATION, socketio.emit,
-                    args=("news_overlay", overlay_payload)).start()
+    threading.Timer(
+        TRANSITION_DURATION,
+        socketio.emit,
+        args=("news_overlay", overlay_payload),
+    ).start()
 
     return jsonify({"success": True, "message": "News dikirim ke layar!"})
 
