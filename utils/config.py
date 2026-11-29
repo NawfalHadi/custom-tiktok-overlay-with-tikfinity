@@ -1,14 +1,40 @@
+import logging
+import os
+import secrets
 from pathlib import Path
 
-# background/helper/config.py -> project root is three levels up
-BASE_DIR = Path(__file__).resolve().parent.parent.parent
-DB_PATH = Path("datas") / "viewers.db"
+from dotenv import load_dotenv
 
-SERVER_URL = "http://127.0.0.1:5000"
+# Project root: utils/config.py -> two levels up
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+DB_PATH = BASE_DIR / "datas" / "viewers.db"
+BIN_DIR = BASE_DIR / "bin"
+
+SERVER_URL = os.environ.get("SERVER_URL", "http://127.0.0.1:5000")
+TIKFINITY_WS_URL = os.environ.get("TIKFINITY_WS_URL", "ws://localhost:21213/")
 RECONNECT_DELAY = 5  # seconds
 
-# Gift IDs
+# Security & environment flags
+_env_secret = os.environ.get("FLASK_SECRET_KEY", "").strip()
+if _env_secret:
+    SECRET_KEY = _env_secret
+else:
+    SECRET_KEY = secrets.token_hex(32)
+    logging.getLogger(__name__).warning(
+        "FLASK_SECRET_KEY is not set in environment/.env; generated an ephemeral key "
+        "(sessions will reset on restart). Set FLASK_SECRET_KEY in .env for persistence."
+    )
+
+SAWERIA_STREAM_KEY = os.environ.get("SAWERIA_STREAM_KEY", "").strip()
+ENABLE_DEV_TOOLS = os.environ.get("ENABLE_DEV_TOOLS", "0").strip().lower() in ("1", "true", "yes")
+CORS_ALLOWED_ORIGINS = os.environ.get("CORS_ALLOWED_ORIGINS", "*")
+
+# Gift IDs & streaks
 MEMBER_GIFT_ID = 7934
+STREAK_TARGET_COINS = 5
+STREAK_WINDOW = 5.0  # seconds
 
 # Points
 COIN_TO_POINT_MULTIPLIER = 50
@@ -24,9 +50,10 @@ DAILY_POINT_REWARD = 250
 
 # Watch time (passive points)
 WATCH_TIME_INTERVAL = 300   # 5 minutes
-LEADERBOARD_INTERVAL = 120   # 2 minutes
+LEADERBOARD_INTERVAL = 120  # 2 minutes
 WATCH_TIME_REWARD = 20
 ACTIVITY_TIMEOUT = 900      # 15 minutes
 
-# Cooldown Message Process
+# Cooldowns & Auth TTL
 USER_COOLDOWN = 10
+PENDING_REGISTRATION_TTL = 600  # 10 minutes
