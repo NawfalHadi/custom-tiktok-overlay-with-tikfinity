@@ -1,83 +1,85 @@
+from contextlib import closing
 import importlib.util
+import logging
 from pathlib import Path
 import sqlite3
+
+logger = logging.getLogger(__name__)
 
 DB_PATH = Path(__file__).resolve().with_name("viewers.db")
 BASE_DIR = Path(__file__).resolve().parent
 
 
-def initialize_database():
-  with sqlite3.connect(DB_PATH) as connection:
-    connection.execute("PRAGMA foreign_keys = ON")
+def initialize_database(db_path=None):
+    target_path = Path(db_path) if db_path is not None else DB_PATH
+    target_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # 1. Create the tracking table first
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS tb_migrate (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            tb_name TEXT NOT NULL,
-            migration_file TEXT NOT NULL UNIQUE,
-            migrated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-        """
-    )
-    connection.commit()
+    with closing(sqlite3.connect(str(target_path), timeout=10.0)) as connection:
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("PRAGMA foreign_keys = ON")
 
-    # 2. List all migration files and their corresponding table names
-    migrations = [
-        ("tb_viewers", "migrate_tb_viewers.py"),
-        ("tb_members", "migrate_tb_members.py"),
-        ("tb_stats", "migrate_tb_stats.py"),
-        ("tb_viewers_alter_daily", "migrate_alter_tb_stats.py"),
-        ("tb_roles", "migrate_tb_roles.py"),
-        ("tb_viewers_alter_roles", "migrate_alter_tb_roles_viewer.py"),
-        ("tb_history", "migrate_tb_history.py"),
-        ("tb_stats_alter_refresh_pic", "migrate_alter_tb_stats_refresh_pic.py")
-    ]
-
-    for tb_name, migration_file in migrations:
-      cursor = connection.cursor()
-      cursor.execute(
-          "SELECT 1 FROM tb_migrate WHERE migration_file = ?", (migration_file,)
-      )
-      is_migrated = cursor.fetchone()
-
-      if not is_migrated:
-        print(f"Applying migration: {migration_file} for table '{tb_name}'...")
-
-        file_path = BASE_DIR / migration_file
-        if file_path.exists():
-          # Dynamically load the individual migration file
-          spec = importlib.util.spec_from_file_location(
-              migration_file[:-3], file_path
-          )
-          migration_module = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(migration_module)
-
-          # Run the specific table creation script
-          if hasattr(migration_module, "run_migration"):
-            migration_module.run_migration(connection)
-          else:
-            raise AttributeError(
-                f"Migration file '{migration_file}' must contain a"
-                " 'run_migration(connection)' function."
+        # 1. Create the tracking table first
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tb_migrate (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tb_name TEXT NOT NULL,
+                migration_file TEXT NOT NULL UNIQUE,
+                migrated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
+            """
+        )
+        connection.commit()
 
-          # Log the successful migration
-          connection.execute(
-              """
-                INSERT INTO tb_migrate (tb_name, migration_file)
-                VALUES (?, ?)
-                """,
-              (tb_name, migration_file),
-          )
-          connection.commit()
-          print(f"Successfully migrated and logged: {migration_file}")
-        else:
-          print(f"Warning: Migration file '{migration_file}' not found.")
-      else:
-        print(f"Skipping (already migrated): {migration_file}")
+        # 2. List all migration files and their corresponding table names
+        migrations = [
+            ("tb_viewers", "migrate_tb_viewers.py"),
+            ("tb_members", "migrate_tb_members.py"),
+            ("tb_stats", "migrate_tb_stats.py"),
+            ("tb_viewers_alter_daily", "migrate_alter_tb_stats.py"),
+            ("tb_roles", "migrate_tb_roles.py"),
+            ("tb_viewers_alter_roles", "migrate_alter_tb_roles_viewer.py"),
+            ("tb_history", "migrate_tb_history.py"),
+            ("tb_stats_alter_refresh_pic", "migrate_alter_tb_stats_refresh_pic.py"),
+            ("tb_indexes", "migrate_indexes.py"),
+            ("tb_daily_points", "migrate_tb_daily_points.py"),
+            ("tb_pending_registrations", "migrate_tb_pending_registrations.py"),
+        ]
+
+        for tb_name, migration_file in migrations:
+            cursor = connection.cursor()
+            cursor.execute(
+                "SELECT 1 FROM tb_migrate WHERE migration_file = ?",
+                (migration_file,),
+            )
+            if cursor.fetchone():
+                logger.debug("Skipping (already migrated): %s", migration_file)
+                continue
+
+            file_path = BASE_DIR / migration_file
+            if not file_path.exists():
+                logger.warning("Migration file '%s' not found.", migration_file)
+                continue
+
+            logger.info("Applying migration: %s for '%s'...", migration_file, tb_name)
+            spec = importlib.util.spec_from_file_location(migration_file[:-3], file_path)
+            migration_module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(migration_module)
+
+            if not hasattr(migration_module, "run_migration"):
+                raise AttributeError(
+                    f"Migration file '{migration_file}' must contain a 'run_migration(connection)' function."
+                )
+
+            migration_module.run_migration(connection)
+            connection.execute(
+                "INSERT INTO tb_migrate (tb_name, migration_file) VALUES (?, ?)",
+                (tb_name, migration_file),
+            )
+            connection.commit()
+            logger.info("Successfully migrated and logged: %s", migration_file)
 
 
 if __name__ == "__main__":
-  initialize_database()
+    logging.basicConfig(level=logging.INFO)
+    initialize_database()
