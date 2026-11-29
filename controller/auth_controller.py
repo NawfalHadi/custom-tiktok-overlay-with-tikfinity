@@ -1,125 +1,136 @@
-import random
-import json
-import os
+import logging
+import secrets
 import sqlite3
-from pathlib import Path
-from werkzeug.security import generate_password_hash, check_password_hash
+import time
 
-PENDING_FILE = Path('datas') / 'pending_registrations.json'
-DB_PATH = str(Path('datas') / 'viewers.db')
+from werkzeug.security import check_password_hash, generate_password_hash
 
-def init_pending_storage():
-    os.makedirs('datas', exist_ok=True)
-    if not PENDING_FILE.exists():
-        with open(PENDING_FILE, 'w', encoding='utf-8') as f:
-            json.dump({}, f)
+from utils.config import PENDING_REGISTRATION_TTL
+from utils.db import create_viewer, db_connection, find_viewer
 
-def get_pending_data():
-    init_pending_storage()
-    try:
-        with open(PENDING_FILE, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except Exception:
-        return {}
+logger = logging.getLogger(__name__)
 
-def save_pending_data(data):
-    init_pending_storage()
-    with open(PENDING_FILE, 'w', encoding='utf-8') as f:
-        json.dump(data, f, indent=2)
 
-def generate_verify_code():
-    pending = get_pending_data()
-    while True:
-        code = f"{random.randint(100000, 999999)}"
-        if code not in pending:
+def _purge_expired_pending(conn, now_ts):
+    conn.execute(
+        "DELETE FROM tb_pending_registrations WHERE expires_at <= ?",
+        (now_ts,),
+    )
+
+
+def generate_verify_code(conn):
+    """Generate a cryptographically random 6-digit code unique in tb_pending_registrations."""
+    for _ in range(20):
+        code = f"{secrets.randbelow(900000) + 100000}"
+        exists = conn.execute(
+            "SELECT 1 FROM tb_pending_registrations WHERE verify_code = ?",
+            (code,),
+        ).fetchone()
+        if not exists:
             return code
+    raise RuntimeError("Unable to generate a unique verification code")
+
 
 def create_pending_registration(email, raw_password):
-    verify_code = generate_verify_code()
-    pending = get_pending_data()
-    
-    # Hash password safely before storing
+    """Hash password and store a time-limited pending registration in SQLite."""
+    normalized_email = email.strip().lower()
     hashed_password = generate_password_hash(raw_password)
-    
-    pending[verify_code] = {
-        "email": email,
-        "password": hashed_password,
-        "verify_code": verify_code
-    }
-    save_pending_data(pending)
+    now_ts = int(time.time())
+    expires_at = now_ts + PENDING_REGISTRATION_TTL
+
+    with db_connection() as conn:
+        _purge_expired_pending(conn, now_ts)
+        verify_code = generate_verify_code(conn)
+        conn.execute(
+            """
+            INSERT INTO tb_pending_registrations (verify_code, email, password, created_at, expires_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (verify_code, normalized_email, hashed_password, now_ts, expires_at),
+        )
     return verify_code
 
+
 def authenticate_user(email, raw_password):
-    """Memverifikasi email dan password hashed, lalu mengembalikan data user beserta points."""
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+    """Verify email and password hash, returning user dict with points or None."""
+    normalized_email = (email or "").strip().lower()
+    if not normalized_email or not raw_password:
+        return None
+
     try:
-        cursor.execute("""
-            SELECT v.id, v.username, v.email, v.password, v.profile_picture_url, v.id_role, s.points 
-            FROM tb_viewers v
-            LEFT JOIN tb_stats s ON v.id = s.id_viewer
-            WHERE v.email = ?
-        """, (email,))
-        user = cursor.fetchone()
-        
-        if user and user['password'] and check_password_hash(user['password'], raw_password):
+        with db_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            user = conn.execute(
+                """
+                SELECT v.id, v.username, v.email, v.password, v.profile_picture_url, v.id_role, s.points
+                FROM tb_viewers v
+                LEFT JOIN tb_stats s ON v.id = s.id_viewer
+                WHERE LOWER(v.email) = LOWER(?)
+                """,
+                (normalized_email,),
+            ).fetchone()
+
+        if user and user["password"] and check_password_hash(user["password"], raw_password):
             return {
-                "id": user['id'],
-                "username": user['username'],
-                "email": user['email'],
-                "profile_picture_url": user['profile_picture_url'] or "https://via.placeholder.com/150",
-                "id_role": user['id_role'], 
-                "points": user['points'] if user['points'] is not None else 0
+                "id": user["id"],
+                "username": user["username"],
+                "email": user["email"],
+                "profile_picture_url": user["profile_picture_url"] or "https://via.placeholder.com/150",
+                "id_role": user["id_role"],
+                "points": user["points"] if user["points"] is not None else 0,
             }
         return None
-    except Exception as e:
-        print(f"-> [LOGIN ERROR] {e}")
+    except Exception:
+        logger.exception("[LOGIN ERROR] Authentication query failed")
         return None
-    finally:
-        conn.close()
 
-def verify_code_from_tiktok(username, code_input):
-    pending = get_pending_data()
-    code_input = str(code_input).strip()
 
-    if code_input not in pending:
-        print(f"-> [VERIFY FAILED] Kode {code_input} tidak ditemukan.")
-        return False
-
-    user_credentials = pending[code_input]
-    email = user_credentials["email"]
-    hashed_password = user_credentials["password"]
-
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
-    cursor = conn.cursor()
+def verify_code_from_tiktok(username, code_input, profile_url=""):
+    """Link a TikTok viewer account to a valid, non-expired pending registration."""
+    code_clean = str(code_input).strip()
+    now_ts = int(time.time())
 
     try:
-        cursor.execute("SELECT id FROM tb_viewers WHERE username = ?", (username,))
-        viewer = cursor.fetchone()
+        with db_connection() as conn:
+            _purge_expired_pending(conn, now_ts)
+            row = conn.execute(
+                """
+                SELECT email, password
+                FROM tb_pending_registrations
+                WHERE verify_code = ? AND expires_at > ?
+                """,
+                (code_clean, now_ts),
+            ).fetchone()
 
-        if viewer:
-            cursor.execute("""
-                UPDATE tb_viewers 
+            if not row:
+                logger.info("[VERIFY FAILED] Code '%s' not found or expired.", code_clean)
+                return False
+
+            email, hashed_password = row
+            viewer = find_viewer(conn, username)
+            if viewer:
+                viewer_id = viewer[0]
+            else:
+                viewer_id = create_viewer(conn, username, profile_url)
+
+            conn.execute(
+                """
+                UPDATE tb_viewers
                 SET email = ?, password = ?, verify_code = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE username = ?
-            """, (email, hashed_password, code_input, username))
-        else:
-            cursor.execute("""
-                INSERT INTO tb_viewers (username, email, password, verify_code)
-                VALUES (?, ?, ?, ?)
-            """, (username, email, hashed_password, code_input))
+                WHERE id = ?
+                """,
+                (email, hashed_password, code_clean, viewer_id),
+            )
+            conn.execute(
+                "DELETE FROM tb_pending_registrations WHERE verify_code = ?",
+                (code_clean,),
+            )
 
-        conn.commit()
-
-        del pending[code_input]
-        save_pending_data(pending)
-
-        print(f"-> [VERIFICATION SUCCESS] @{username} dikaitkan dengan email: {email}")
+        logger.info("[VERIFICATION SUCCESS] @%s linked to email %s", username, email)
         return True
-
-    except Exception as e:
-        print(f"-> [DATABASE ERROR] Gagal verifikasi: {e}")
+    except sqlite3.IntegrityError:
+        logger.warning("[VERIFY FAILED] Email conflict while linking @%s.", username)
         return False
-    finally:
-        conn.close()
+    except Exception:
+        logger.exception("[DATABASE ERROR] Failed to verify code for @%s", username)
+        return False
