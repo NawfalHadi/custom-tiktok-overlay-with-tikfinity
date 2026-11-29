@@ -8,7 +8,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Saira+Extra+Condensed:wght@600;800;900&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Saira+Extra+Condensed:wght@600;800;900&display=swap" rel="stylesheet">
 
     <style>
         :root {
@@ -85,19 +85,70 @@
         }
         #jar-container canvas { width: 100%; height: 100%; display: block; }
 
-        #progress { width: 100%; }
-        .bar-track {
-            height: 14px;
-            background: rgba(0, 0, 0, 0.6);
-            border: 1px solid rgba(230, 255, 26, 0.5);
-            clip-path: var(--ribbon-clip);
-            overflow: hidden;
+        #progress {
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 12px;
         }
-        .bar-fill {
-            height: 100%;
-            width: 0%;
-            background: linear-gradient(90deg, var(--cyan), var(--acid));
-            transition: width 0.4s ease;
+
+        /* Hand-written paper sticker: current / max, centered on the jar */
+        #sticker-wrap {
+            position: absolute;
+            left: 50%;
+            top: 42%;
+            transform: translate(-50%, -50%);
+            z-index: 5;
+            pointer-events: none;
+        }
+        .sticker {
+            position: relative;
+            padding: 10px 16px 6px;
+            background: #fdfbf4;
+            border: 4px solid #fff;
+            border-radius: 8px 10px 9px 12px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(0, 0, 0, 0.1);
+            transform: rotate(-3deg);
+            font-family: 'Caveat', cursive;
+            color: #1b1b1f;
+            text-align: center;
+        }
+        .sticker::before {
+            /* tape strip on top */
+            content: "";
+            position: absolute;
+            top: -11px;
+            left: 50%;
+            width: 60px;
+            height: 18px;
+            transform: translateX(-50%) rotate(4deg);
+            background: rgba(230, 255, 26, 0.75);
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+        }
+        .sticker-label {
+            display: block;
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: 1px;
+        }
+        .sticker-count {
+            display: block;
+            font-size: 42px;
+            font-weight: 700;
+            line-height: 1;
+        }
+
+        /* Changeable challenge text below the counter */
+        .challenge-text {
+            font-family: 'Caveat', cursive;
+            font-size: 36px;
+            font-weight: 700;
+            color: #fff;
+            text-align: center;
+            text-shadow: 0 2px 0 #000, 0 0 10px rgba(0, 0, 0, 0.8);
+            transform: rotate(-2deg);
+            max-width: 100%;
         }
 
         /* Moods: swapped on the image by gift size */
@@ -194,16 +245,19 @@
         </div>
 
         <!-- 3D jar -->
-        <div id="jar-container"></div>
-
-        <!-- Progress bar below the jar -->
-        <div id="progress">
-            <div class="bar-track"><div id="bar" class="bar-fill"></div></div>
-            <div class="flex justify-between items-end mt-1">
-                <span class="text-sm font-black italic uppercase tracking-widest text-[var(--cyan)]">Terkumpul</span>
-                <span class="text-2xl font-black italic text-[var(--acid)]"><span id="total">0</span> / <span id="target">500</span></span>
+        <div id="jar-container">
+            <div id="sticker-wrap">
+                <div class="sticker">
+                    <span class="sticker-label">terkumpul</span>
+                    <span class="sticker-count"><span id="total">0</span>/<span id="target">100</span></span>
+                </div>
             </div>
         </div>
+
+        <!-- Progress bar below the jar
+        <div id="progress">
+                <div id="challenge" class="challenge-text"></div>
+        </div> -->
     </div>
 
     <!-- Full-page eggy (shown when the jar is full) -->
@@ -213,7 +267,8 @@
 
     <script>
         // ================= SETTINGS =================
-        const TARGET = 500;
+        const TARGET = 100;                       // max value (shown as 0/100)
+        const CHALLENGE_TEXT = 'Challenge: joget 10 detik!';   // changeable challenge text
         const MAX_COINS_DROP = 14;
 
         const COIN_R = 0.24;
@@ -232,6 +287,7 @@
         let fillDisplay = 0;
         let isFull = false;
         let lastUser = '', lastGift = '';
+        let challengeText = CHALLENGE_TEXT;
 
         // ================= CREATURE =================
         const eggy = document.getElementById('eggy');
@@ -464,7 +520,7 @@
         function updateHud() {
             document.getElementById('total').textContent = total;
             document.getElementById('target').textContent = TARGET;
-            document.getElementById('bar').style.width = Math.min(100, (total / TARGET) * 100) + '%';
+            document.getElementById('challenge').textContent = challengeText;
             document.getElementById('last-user').textContent = lastUser ? `@${lastUser.toUpperCase()} ` : '';
             document.getElementById('last-gift').textContent = lastGift;
 
@@ -515,6 +571,10 @@
         const socket = io();
         socket.on('jar_gift', onGift);
         socket.on('jar_reset', resetJar);
+        socket.on('jar_challenge', d => {
+            challengeText = (d && d.text) ? d.text : '';
+            updateHud();
+        });
 
         // Testing: Space = random demo gift, R = reset, keys 1-5 = preset coin amounts
         const DEMO = [
