@@ -6,7 +6,7 @@ from flask import Flask
 from background.event_dispatcher import start_event_dispatcher
 from background.point_process import start_point_workers
 from datas.init import initialize_database
-from listener import run_tikfinity_listener
+from listener import run_tiktok_listener
 from routes.auth_routes import auth_bp
 from routes.controls_routes import controls_bp
 from routes.overlay_routes import overlay_bp
@@ -50,9 +50,9 @@ if __name__ == "__main__":
     start_point_workers()
 
     listener_thread = threading.Thread(
-        target=run_tikfinity_listener,
+        target=run_tiktok_listener,
         args=(socketio,),
-        name="tikfinity-listener",
+        name="tiktok-live-listener",
         daemon=True,
     )
     listener_thread.start()
