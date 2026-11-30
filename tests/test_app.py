@@ -10,6 +10,7 @@ from unittest.mock import patch
 import utils.config as config
 import utils.db as db_utils
 from background.event_dispatcher import handle_tiktok_event_sync
+from background.gift_process import detect_gift, process_gift_event
 from background.point_process import gift_tier, handle_daily_checkin
 from background.streak_process import log_and_calculate_streak, reset_streaks
 from controller.admin_controller import get_admin_viewers_data
@@ -185,6 +186,81 @@ class ProjectRefactorTestCase(unittest.TestCase):
                 headers={"Saweria-Callback-Signature": valid_sig},
             )
             self.assertEqual(ok_resp.status_code, 200)
+
+    def test_detect_gift_and_jar_gift_emission(self):
+        # Non-gift and malformed payloads return None
+        self.assertIsNone(detect_gift({"event": "chat", "data": {}}))
+        self.assertIsNone(detect_gift({"event": "gift", "data": {"diamondCount": "bad"}}))
+
+        # Streakable gift mid-combo (repeatEnd=False) does not emit jar_gift yet
+        mid_combo = {
+            "event": "gift",
+            "data": {
+                "uniqueId": "ComboUser",
+                "giftName": "Rose",
+                "diamondCount": 1,
+                "repeatCount": 3,
+                "giftType": 1,
+                "repeatEnd": False,
+            },
+        }
+        parsed_mid = detect_gift(mid_combo)
+        self.assertIsNotNone(parsed_mid)
+        self.assertFalse(parsed_mid["is_combo_end"])
+        self.assertEqual(parsed_mid["coins"], 3)
+
+        with patch("background.gift_process.socketio.emit") as mock_emit:
+            process_gift_event(mid_combo)
+            jar_calls = [c for c in mock_emit.call_args_list if c.args[0] == "jar_gift"]
+            self.assertEqual(len(jar_calls), 0)
+
+        # Finalized streakable gift (repeatEnd=True) emits jar_gift with total coins
+        end_combo = {
+            "event": "gift",
+            "data": {
+                "uniqueId": "ComboUser",
+                "giftName": "Rose",
+                "diamondCount": 2,
+                "repeatCount": 5,
+                "giftType": 1,
+                "repeatEnd": True,
+                "profilePictureUrl": "https://example.com/u.png",
+            },
+        }
+        with patch("background.gift_process.socketio.emit") as mock_emit:
+            process_gift_event(end_combo)
+            jar_calls = [c for c in mock_emit.call_args_list if c.args[0] == "jar_gift"]
+            self.assertEqual(len(jar_calls), 1)
+            self.assertEqual(jar_calls[0].args[1], {
+                "username": "ComboUser",
+                "coins": 10,
+                "giftName": "Rose",
+                "repeatCount": 5,
+                "avatarUrl": "https://example.com/u.png",
+            })
+
+    def test_jar_hud_route_and_api_gift_event(self):
+        resp = self.client.get("/jar-hud")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(b"jar_gift", resp.data)
+
+        with self.client.session_transaction() as sess:
+            sess["user_id"] = 1
+            sess["username"] = "admin"
+            sess["id_role"] = 1
+
+        with patch("background.gift_process.socketio.emit") as mock_emit:
+            api_resp = self.client.post("/api/gift-event", json={
+                "username": "Sultan",
+                "giftName": "Galaxy",
+                "diamondCount": 25,
+                "repeatCount": 2,
+            })
+            self.assertEqual(api_resp.status_code, 200)
+            self.assertEqual(api_resp.get_json()["coins"], 50)
+            jar_calls = [c for c in mock_emit.call_args_list if c.args[0] == "jar_gift"]
+            self.assertEqual(len(jar_calls), 1)
+            self.assertEqual(jar_calls[0].args[1]["coins"], 50)
 
 
 if __name__ == "__main__":
