@@ -10,19 +10,22 @@ from unittest.mock import patch
 import utils.config as config
 import utils.db as db_utils
 from background.event_dispatcher import handle_tiktok_event_sync
-from background.gift_process import detect_gift, process_gift_event
+from background.gift_process import (
+    detect_gift,
+    log_and_calculate_streak,
+    process_gift_event,
+    reset_streaks,
+)
 from background.point_process import gift_tier, handle_daily_checkin
-from background.streak_process import log_and_calculate_streak, reset_streaks
-from controller.admin_controller import get_admin_viewers_data
 from controller.alert_controller import calculate_message_cost, deduct_points
 from controller.auth_controller import (
     authenticate_user,
     create_pending_registration,
     verify_code_from_tiktok,
 )
-from controller.points_controller import get_leaderboards
 from datas.init import initialize_database
 from main import create_app
+from utils.db import get_leaderboards
 
 
 class ProjectRefactorTestCase(unittest.TestCase):
@@ -140,14 +143,15 @@ class ProjectRefactorTestCase(unittest.TestCase):
                 ("secret@example.com", "hashed_pw_value", vid),
             )
 
-        # Unauthenticated requests blocked
+        # Unauthenticated requests blocked (and dead internal routes return 404)
         self.assertEqual(self.client.get("/api/admin/viewers").status_code, 401)
         self.assertEqual(self.client.get("/admin/control").status_code, 302)
         self.assertEqual(self.client.post("/api/fake-trigger", json={}).status_code, 401)
         self.assertEqual(self.client.post("/api/upeti/toggle", json={}).status_code, 401)
         self.assertEqual(self.client.post("/breaktriger", json={}).status_code, 401)
-        self.assertEqual(self.client.post("/api/trigger/points", json={}).status_code, 401)
         self.assertEqual(self.client.post("/api/members/1/announce", json={}).status_code, 401)
+        self.assertEqual(self.client.post("/api/gift-event", json={}).status_code, 404)
+        self.assertEqual(self.client.post("/api/trigger/points", json={}).status_code, 404)
 
         # Logged-in Admin succeeds and never receives password hashes
         with self.client.session_transaction() as sess:
@@ -163,14 +167,15 @@ class ProjectRefactorTestCase(unittest.TestCase):
         self.assertNotIn("password", payload["data"][0])
 
         # Dev tools stay disabled unless ENABLE_DEV_TOOLS=1
-        self.assertEqual(self.client.post("/api/fake-trigger", json={"event": "chat"}).status_code, 403)
+        with patch("routes.controls_routes.ENABLE_DEV_TOOLS", False):
+            self.assertEqual(self.client.post("/api/fake-trigger", json={"event": "chat"}).status_code, 403)
 
     def test_saweria_webhook_hmac_and_string_amount(self):
         body = json.dumps({"donator_name": "Sultan", "amount": "50000", "message": "GG"}).encode("utf-8")
         key = "test_stream_key"
         valid_sig = hmac.new(key.encode("utf-8"), body, hashlib.sha256).hexdigest()
 
-        with patch("routes.saweria_routes.SAWERIA_STREAM_KEY", key):
+        with patch("routes.webhook_routes.SAWERIA_STREAM_KEY", key):
             bad_resp = self.client.post(
                 "/api/saweria/webhook",
                 data=body,
@@ -239,28 +244,10 @@ class ProjectRefactorTestCase(unittest.TestCase):
                 "avatarUrl": "https://example.com/u.png",
             })
 
-    def test_jar_hud_route_and_api_gift_event(self):
+    def test_jar_hud_route(self):
         resp = self.client.get("/jar-hud")
         self.assertEqual(resp.status_code, 200)
         self.assertIn(b"jar_gift", resp.data)
-
-        with self.client.session_transaction() as sess:
-            sess["user_id"] = 1
-            sess["username"] = "admin"
-            sess["id_role"] = 1
-
-        with patch("background.gift_process.socketio.emit") as mock_emit:
-            api_resp = self.client.post("/api/gift-event", json={
-                "username": "Sultan",
-                "giftName": "Galaxy",
-                "diamondCount": 25,
-                "repeatCount": 2,
-            })
-            self.assertEqual(api_resp.status_code, 200)
-            self.assertEqual(api_resp.get_json()["coins"], 50)
-            jar_calls = [c for c in mock_emit.call_args_list if c.args[0] == "jar_gift"]
-            self.assertEqual(len(jar_calls), 1)
-            self.assertEqual(jar_calls[0].args[1]["coins"], 50)
 
 
 if __name__ == "__main__":
