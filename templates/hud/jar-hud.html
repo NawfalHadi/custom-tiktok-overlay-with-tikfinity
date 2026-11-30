@@ -246,7 +246,7 @@
     <div id="stage">
         <!-- Character above the jar -->
         <div id="guardian">
-            <img id="eggy" src="C:\Users\nawfal\Documents\Content\Live\image\eggy.png" alt="Guardian" class="idle">
+            <img id="eggy" src="{{ url_for('static', filename='assets/eggy.png') }}" alt="Guardian" class="idle">
         </div>
 
         <!-- 3D jar -->
@@ -267,7 +267,7 @@
 
     <!-- Full-page eggy (shown when the jar is full) -->
     <div id="eggy-page-wrap">
-        <img id="eggy-page" src="C:\Users\nawfal\Documents\Content\Live\image\eggy.png" alt="">
+        <img id="eggy-page" src="{{ url_for('static', filename='assets/eggy.png') }}" alt="">
     </div>
 
     <script>
