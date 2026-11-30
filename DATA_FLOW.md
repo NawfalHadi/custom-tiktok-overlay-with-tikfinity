@@ -11,7 +11,7 @@ Your app has **3 entry points** for data and **2 ways** to send data to screens 
 ```mermaid
 flowchart LR
     subgraph Inputs["1. Data Sources (Inputs)"]
-        TF["TikFinity WebSocket\n(ws://localhost:21213)"]
+        TF["TikTok LIVE\n(isaackogan/TikTokLive)"]
         SW["Saweria Webhook\n(POST /api/saweria/webhook)"]
         BR["Browser Users\n(Admin / Mod / Viewers)"]
     end
@@ -57,11 +57,11 @@ flowchart LR
 ## 2. The 4 Concrete Data Flows
 
 ### Flow A: Live TikTok Events (Chat, Gift, Follow, Member)
-**Does it need an HTTP route?** **No.** TikTok events come in through the WebSocket in `listener.py` and stay **100% in-process** inside Python.
+**Does it need an HTTP route?** **No.** TikTok events come in through `isaackogan/TikTokLive` in `listener.py` (which polls `is_live()` while offline so Flask stays up 24/7) and stay **100% in-process** inside Python.
 
 ```mermaid
 sequenceDiagram
-    participant TF as TikFinity WS
+    participant TF as TikTok LIVE (TikTokLive)
     participant LS as listener.py
     participant Q as event_dispatcher.py
     participant MP as message_process.py
@@ -70,9 +70,9 @@ sequenceDiagram
     participant DB as SQLite (viewers.db)
     participant UI as Overlays / Mod Panel
 
-    TF->>LS: Raw JSON event (chat / gift / follow)
-    LS-->>UI: socketio.emit("tiktok_event", data)
-    LS->>Q: dispatch_tiktok_event(data)
+    TF->>LS: TikTokLive event (Comment / Gift / Follow / Join)
+    LS-->>UI: socketio.emit("tiktok_event", normalized_data)
+    LS->>Q: dispatch_tiktok_event(normalized_data)
     Q->>MP: 1. process_message_event(data)
     MP->>DB: get_or_create_viewer() / !verify / !points
     MP-->>UI: emit("new_comment") / emit("trigger_points_check")

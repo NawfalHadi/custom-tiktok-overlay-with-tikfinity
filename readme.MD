@@ -1,16 +1,26 @@
-# How?!
-run the tikfinity first while live on titok.
-or you can just start the main.py
+# How to Run (`ovrlyTkfnty`)
 
-> ./main.py
+This app connects directly to TikTok LIVE using [`isaackogan/TikTokLive`](https://github.com/isaackogan/TikTokLive) — no TikFinity desktop app required.
 
-# Tunnel
-because titok live studio didnt allow you to use
-local ip like 127.0.0.1. we need create
-something to make sure it shows on tiktok live studio
+## 1. Setup
+Install dependencies:
+```powershell
+pip install -r requirements.txt
+```
 
-### using cloudflared.exe
-put on the same path to give easier to find
-then run this with the same local ip in powershell
+Copy `.env.example` to `.env` and configure:
+- `FLASK_SECRET_KEY` — strong random hex string
+- `TIKTOK_UNIQUE_ID` — your TikTok username (default: `@buergerteriyaki`)
+- `SIGN_API_KEY` — optional free EulerStream signing key from https://www.eulerstream.com (recommended for stable streams)
 
-> .\cloudflared.exe tunnel --url http://localhost:5000
+## 2. Start the Server
+Start `main.py` **before** opening TikTok Live Studio or starting the tunnel so overlays load cleanly without `502 Bad Gateway` errors (even while your stream is offline, the listener polls automatically and connects once you go live):
+```powershell
+python main.py
+```
+
+## 3. Tunnel (for TikTok Live Studio)
+Because TikTok Live Studio does not allow local IPs like `127.0.0.1`, expose port `5000` with `cloudflared.exe`:
+```powershell
+.\cloudflared.exe tunnel --url http://localhost:5000
+```
