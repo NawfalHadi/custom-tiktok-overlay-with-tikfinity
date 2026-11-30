@@ -180,3 +180,12 @@ def get_today_top_viewers(connection, limit=5, day=None):
         {"rank": i + 1, "username": r[0], "avatar": r[1] or "", "points": r[2]}
         for i, r in enumerate(rows)
     ]
+
+
+def get_leaderboards(all_time_limit=3, today_limit=5):
+    """Return both all-time and today leaderboards in one dict for overlays."""
+    with db_connection() as conn:
+        return {
+            "all_time": get_top_viewers(conn, all_time_limit),
+            "today": get_today_top_viewers(conn, today_limit),
+        }
