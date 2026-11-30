@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -24,6 +25,13 @@ from controller.auth_controller import (
     verify_code_from_tiktok,
 )
 from datas.init import initialize_database
+from listener import (
+    normalize_comment_event,
+    normalize_emote_chat_event,
+    normalize_follow_event,
+    normalize_gift_event,
+    normalize_join_event,
+)
 from main import create_app
 from utils.db import get_leaderboards
 
@@ -248,6 +256,89 @@ class ProjectRefactorTestCase(unittest.TestCase):
         resp = self.client.get("/jar-hud")
         self.assertEqual(resp.status_code, 200)
         self.assertIn(b"jar_gift", resp.data)
+
+    def test_tiktoklive_event_normalization_and_pipeline(self):
+        fake_user = SimpleNamespace(
+            unique_id="KnightBuyer",
+            nick_name="Knight Buyer",
+            avatar_thumb=SimpleNamespace(m_urls=["https://example.com/knight.png"]),
+            is_moderator=True,
+            is_subscriber=False,
+            top_vip_no=2,
+            gifter_level=5,
+        )
+
+        # CommentEvent with emotes & user_identity
+        comment_event = SimpleNamespace(
+            user=fake_user,
+            comment="Halo !join",
+            emotes=[
+                SimpleNamespace(
+                    place_in_comment=5,
+                    emote=SimpleNamespace(
+                        image=SimpleNamespace(m_urls=["https://example.com/emote.webp"])
+                    ),
+                )
+            ],
+            user_identity=SimpleNamespace(
+                is_anchor=False,
+                is_moderator_of_anchor=True,
+                is_subscriber_of_anchor=True,
+                is_gift_giver_of_anchor=True,
+            ),
+        )
+        normalized_chat = normalize_comment_event(comment_event)
+        self.assertEqual(normalized_chat["event"], "chat")
+        self.assertEqual(normalized_chat["data"]["uniqueId"], "KnightBuyer")
+        self.assertEqual(normalized_chat["data"]["profilePictureUrl"], "https://example.com/knight.png")
+        self.assertEqual(normalized_chat["data"]["emotes"][0]["placeInComment"], 5)
+        self.assertEqual(
+            normalized_chat["data"]["emotes"][0]["emote"]["image"]["imageUrl"],
+            "https://example.com/emote.webp",
+        )
+        self.assertTrue(normalized_chat["data"]["userIdentity"]["isModeratorOfAnchor"])
+
+        # EmoteChatEvent
+        emote_only = SimpleNamespace(
+            user=fake_user,
+            emote_list=[
+                SimpleNamespace(
+                    image=SimpleNamespace(m_urls=["https://example.com/sub.webp"])
+                )
+            ],
+        )
+        normalized_emote = normalize_emote_chat_event(emote_only)
+        self.assertEqual(normalized_emote["event"], "chat")
+        self.assertEqual(len(normalized_emote["data"]["emotes"]), 1)
+
+        # GiftEvent (Heart Me member gift 7934, streaking=False -> repeatEnd=True)
+        heart_me_event = SimpleNamespace(
+            user=fake_user,
+            gift=SimpleNamespace(
+                id=7934,
+                name="Heart Me",
+                diamond_count=1,
+                type=4,
+                image=SimpleNamespace(m_urls=["https://example.com/heart.png"]),
+            ),
+            repeat_count=1,
+            streaking=False,
+        )
+        normalized_gift = normalize_gift_event(heart_me_event)
+        self.assertEqual(normalized_gift["event"], "gift")
+        self.assertEqual(normalized_gift["data"]["giftId"], 7934)
+        self.assertTrue(normalized_gift["data"]["repeatEnd"])
+
+        # Flow through full in-process pipeline: registers viewer, adds member, awards points
+        handle_tiktok_event_sync(normalized_gift)
+        with db_utils.db_connection() as conn:
+            viewer = db_utils.find_viewer(conn, "KnightBuyer")
+            self.assertIsNotNone(viewer)
+            self.assertTrue(viewer[2])  # is_member == True
+
+        # FollowEvent & JoinEvent
+        self.assertEqual(normalize_follow_event(SimpleNamespace(user=fake_user))["event"], "follow")
+        self.assertEqual(normalize_join_event(SimpleNamespace(user=fake_user))["event"], "member")
 
 
 if __name__ == "__main__":
