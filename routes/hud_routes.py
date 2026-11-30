@@ -1,11 +1,15 @@
-from flask import Blueprint, render_template, jsonify, request
+from flask import Blueprint, jsonify, render_template, request
+
+from utils.auth import role_required
 from utils.extensions import socketio
 
 hud_bp = Blueprint("hud", __name__)
 
+
 @hud_bp.route("/api/trigger/points", methods=["POST"])
+@role_required(1, 2)
 def trigger_points():
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
 
     socketio.emit("trigger_points_check", {
         "username": data.get("username", "User"),
@@ -15,21 +19,24 @@ def trigger_points():
 
     return jsonify({"success": True})
 
+
 @hud_bp.route("/gift-hud")
 def gift_hud_page():
-    return render_template("templates/hud/gift-hud.html")
+    return render_template("hud/gift-hud.html")
+
 
 @hud_bp.route("/info")
 def info_page():
     """Join notification HUD."""
-    return render_template("templates/hud/join-hud.html")
+    return render_template("hud/join-hud.html")
 
-# You can also add a route or view here if you render the points check banner page directly
+
 @hud_bp.route("/points-hud")
 def points_check_hud_page():
-    return render_template("templates/hud/points-hud.html")
+    return render_template("hud/points-hud.html")
+
 
 @hud_bp.route("/comments-hud")
 def comments_hud_page():
     """Comments HUD overlay."""
-    return render_template("templates/hud/comments-hud.html")
+    return render_template("hud/comments-hud.html")

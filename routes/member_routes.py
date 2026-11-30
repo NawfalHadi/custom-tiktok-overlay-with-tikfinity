@@ -2,16 +2,29 @@ import sqlite3
 
 from flask import Blueprint, jsonify, request
 
+from utils.auth import role_required
 from utils.db import db_connection
 
 member_bp = Blueprint("member", __name__)
 
+MAX_MEMBERS_LIMIT = 1000
+
+
+def _parse_limit(raw_limit, default=500):
+    try:
+        value = int(raw_limit)
+    except (TypeError, ValueError):
+        return default
+    return min(max(1, value), MAX_MEMBERS_LIMIT)
+
 
 @member_bp.route("/api/members", methods=["GET"])
 def get_members():
-    search = request.args.get("search", "").strip()
-    sort_dir = request.args.get("sort", "desc").lower()
-    filter_announced = request.args.get("announced", "")  # "0", "1", or ""
+    """Public read-only members list for OBS scenes (ending/credit) and control panel."""
+    search = (request.args.get("search") or "").strip()
+    sort_dir = (request.args.get("sort") or "desc").lower()
+    filter_announced = request.args.get("announced", "")
+    limit = _parse_limit(request.args.get("limit", 500))
 
     query = """
         SELECT m.id, m.id_viewer, v.username, v.profile_picture_url,
@@ -31,7 +44,8 @@ def get_members():
         params.append(int(filter_announced))
 
     order = "ASC" if sort_dir == "asc" else "DESC"
-    query += f" ORDER BY m.created_at {order}"
+    query += f" ORDER BY m.created_at {order} LIMIT ?"
+    params.append(limit)
 
     with db_connection() as conn:
         conn.row_factory = sqlite3.Row
@@ -41,9 +55,10 @@ def get_members():
 
 
 @member_bp.route("/api/members/<int:member_id>/announce", methods=["POST"])
+@role_required(1, 2)
 def toggle_announce(member_id):
-    data = request.get_json() or {}
-    new_status = data.get("is_announced", 1)
+    data = request.get_json(silent=True) or {}
+    new_status = 1 if data.get("is_announced", 1) else 0
 
     with db_connection() as conn:
         conn.execute(

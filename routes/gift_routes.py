@@ -1,63 +1,54 @@
 from flask import Blueprint, jsonify, render_template, request
 
-from background.streak_process import log_and_calculate_streak
-from utils.state import upeti_state
+from background.event_dispatcher import dispatch_tiktok_event
+from background.gift_process import emit_gift_streak
+from utils.auth import role_required, roles_allowed
+from utils.config import ENABLE_DEV_TOOLS
 from utils.extensions import socketio
+from utils.state import toggle_upeti_active
 
 gift_bp = Blueprint("gift", __name__)
 
-STREAK_TARGET_COINS = 5  # Threshold for the Upeti transition
-
 
 @gift_bp.route("/api/upeti/toggle", methods=["POST"])
+@role_required(1, 2)
 def toggle_upeti_state():
-    data = request.get_json() or {}
-    upeti_state["active"] = data.get("active", not upeti_state["active"])
+    data = request.get_json(silent=True) or {}
+    requested_active = data.get("active") if "active" in data else None
+    state = toggle_upeti_active(requested_active)
 
-    socketio.emit("trigger_upeti_transition", upeti_state)
-    socketio.emit("update_upeti_state", upeti_state)
-    return jsonify({"success": True, "active": upeti_state["active"]})
+    socketio.emit("trigger_upeti_transition", state)
+    socketio.emit("update_upeti_state", state)
+    return jsonify({"success": True, "active": state["active"]})
 
 
 @gift_bp.route("/api/gift-event", methods=["POST"])
+@role_required(1)
 def gift_event_endpoint():
-    data = request.get_json() or {}
-    username = data.get("username", "User")
-    avatar_url = data.get("avatarUrl", "")
-    gift_name = data.get("giftName", "Gift")
-    diamond_count = int(data.get("diamondCount", 1))
-    repeat_count = int(data.get("repeatCount", 1))
+    data = request.get_json(silent=True) or {}
+    username = str(data.get("username") or "User")
+    avatar_url = str(data.get("avatarUrl") or "")
+    gift_name = str(data.get("giftName") or "Gift")
+    try:
+        diamond_count = int(data.get("diamondCount", 1))
+        repeat_count = int(data.get("repeatCount", 1))
+    except (TypeError, ValueError):
+        return jsonify({"status": "error", "message": "Invalid numeric fields"}), 400
 
-    # Log to CSV and get the total for the 5-second window
-    total_streak = log_and_calculate_streak(username, diamond_count, repeat_count)
-
-    # Always update the HUD progress bar
-    socketio.emit("streak_update", {
-        "username": username,
-        "avatarUrl": avatar_url,
-        "currentCoins": total_streak,
-        "targetCoins": STREAK_TARGET_COINS,
-        "giftName": gift_name,
-    })
-
-    # Full Upeti transition only when the target is reached
-    if total_streak >= STREAK_TARGET_COINS:
-        upeti_state.update({
-            "username": username,
-            "avatarUrl": avatar_url,
-            "giftName": gift_name,
-            "giftCount": total_streak,
-            "active": True,
-        })
-        socketio.emit("trigger_upeti_transition", upeti_state)
-        socketio.emit("update_upeti_state", upeti_state)
-
+    total_streak = emit_gift_streak(
+        username=username,
+        avatar_url=avatar_url,
+        gift_name=gift_name,
+        diamond_count=diamond_count,
+        repeat_count=repeat_count,
+    )
     return jsonify({"status": "success", "total_streak": total_streak}), 200
 
 
 @gift_bp.route("/breaktriger", methods=["POST"])
+@role_required(1, 2)
 def break_trigger():
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
     socketio.emit("trigger_transition", {
         "username": data.get("username", "UNKNOWN"),
         "avatarUrl": data.get("avatarUrl", "https://via.placeholder.com/150"),
@@ -66,13 +57,23 @@ def break_trigger():
 
 
 @gift_bp.route("/api/fake-trigger", methods=["POST"])
+@role_required(1)
 def fake_trigger():
-    payload = request.get_json() or {}
+    if not ENABLE_DEV_TOOLS:
+        return jsonify({
+            "status": "error",
+            "message": "Dev tools are disabled. Set ENABLE_DEV_TOOLS=1 in .env to enable.",
+        }), 403
+
+    payload = request.get_json(silent=True) or {}
     socketio.emit("tiktok_event", payload)
+    dispatch_tiktok_event(payload)
     return jsonify({"status": "success", "event": payload.get("event")}), 200
 
 
 @gift_bp.route("/fake-api-panel")
+@roles_allowed(1)
 def fake_api_panel():
-    return render_template("templates/controls/api-panel.html")
-
+    if not ENABLE_DEV_TOOLS:
+        return "Dev tools disabled (set ENABLE_DEV_TOOLS=1 in .env)", 403
+    return render_template("controls/api-panel.html")
