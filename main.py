@@ -7,15 +7,10 @@ from background.event_dispatcher import start_event_dispatcher
 from background.point_process import start_point_workers
 from datas.init import initialize_database
 from listener import run_tikfinity_listener
-from routes.alert_routes import alert_bp
 from routes.auth_routes import auth_bp
-from routes.dashboard_routes import dashboard_bp
-from routes.gift_routes import gift_bp
-from routes.hud_routes import hud_bp
-from routes.member_routes import member_bp
-from routes.news_routes import news_bp
+from routes.controls_routes import controls_bp
 from routes.overlay_routes import overlay_bp
-from routes.saweria_routes import saweria_bp
+from routes.webhook_routes import webhook_bp
 from utils.config import SECRET_KEY
 from utils.extensions import socketio
 
@@ -37,15 +32,10 @@ def create_app(init_db=True):
     application = Flask(__name__, template_folder="templates")
     application.secret_key = SECRET_KEY
 
-    application.register_blueprint(saweria_bp)
     application.register_blueprint(auth_bp)
-    application.register_blueprint(dashboard_bp)
-    application.register_blueprint(alert_bp)
-    application.register_blueprint(member_bp)
-    application.register_blueprint(gift_bp)
-    application.register_blueprint(hud_bp)
+    application.register_blueprint(controls_bp)
     application.register_blueprint(overlay_bp)
-    application.register_blueprint(news_bp)
+    application.register_blueprint(webhook_bp)
 
     socketio.init_app(application)
     return application
