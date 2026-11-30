@@ -39,6 +39,7 @@
             text-transform: uppercase;
         }
         .hud-ribbon { clip-path: var(--ribbon-clip); }
+        .hidden { display: none !important; }
 
         /* ---------- HUD (top-left): title + last gift ---------- */
         #hud {
@@ -137,6 +138,10 @@
             font-size: 42px;
             font-weight: 700;
             line-height: 1;
+            transition: transform 0.18s ease;
+        }
+        .sticker-count.bump {
+            transform: scale(1.18);
         }
 
         /* Changeable challenge text below the counter */
@@ -517,10 +522,22 @@
         animate();
 
         // ================= GIFT LOGIC =================
+        let bumpTimer = null;
+        function bumpCounter() {
+            const countEl = document.querySelector('.sticker-count');
+            if (!countEl) return;
+            countEl.classList.add('bump');
+            clearTimeout(bumpTimer);
+            bumpTimer = setTimeout(() => countEl.classList.remove('bump'), 200);
+        }
+
         function updateHud() {
             document.getElementById('total').textContent = total;
             document.getElementById('target').textContent = TARGET;
-            document.getElementById('challenge').textContent = challengeText;
+
+            const challengeEl = document.getElementById('challenge');
+            if (challengeEl) challengeEl.textContent = challengeText;
+
             document.getElementById('last-user').textContent = lastUser ? `@${lastUser.toUpperCase()} ` : '';
             document.getElementById('last-gift').textContent = lastGift;
 
@@ -529,12 +546,24 @@
             badge.classList.toggle('show', isFull);
         }
 
-        function onGift({ username, coins, giftName }) {
-            if (isFull || emptying || coins <= 0) return;
+        function onGift(payload) {
+            if (!payload || typeof payload !== 'object') return;
+            const coins = Number(payload.coins);
+            if (isFull || emptying || !Number.isFinite(coins) || coins <= 0) return;
+
+            const username = payload.username ? String(payload.username) : '';
+            const giftName = payload.giftName ? String(payload.giftName) : '';
+            const repeatCount = Number(payload.repeatCount);
 
             total = Math.min(TARGET, total + coins);
-            lastUser = username || '';
-            lastGift = giftName ? `mengirim ${giftName} x${coins}` : `mengirim ${coins} koin`;
+            lastUser = username;
+            if (giftName && Number.isFinite(repeatCount) && repeatCount > 1) {
+                lastGift = `mengirim ${giftName} x${repeatCount} (+${coins} koin)`;
+            } else if (giftName) {
+                lastGift = `mengirim ${giftName} (+${coins} koin)`;
+            } else {
+                lastGift = `mengirim +${coins} koin`;
+            }
 
             // Creature reacts to gift size
             if (coins < MOOD_SMALL_MAX) {
@@ -549,6 +578,7 @@
 
             spawnCoins(Math.min(MAX_COINS_DROP, Math.max(2, Math.ceil(coins / 2))));
             burstCoins(Math.min(24, 4 + Math.ceil(coins / 3)));
+            bumpCounter();
 
             if (total >= TARGET) celebrate();
             updateHud();
@@ -568,13 +598,19 @@
         }
 
         // ================= LIVE =================
-        const socket = io();
-        socket.on('jar_gift', onGift);
-        socket.on('jar_reset', resetJar);
-        socket.on('jar_challenge', d => {
-            challengeText = (d && d.text) ? d.text : '';
-            updateHud();
-        });
+        if (typeof io === 'function') {
+            try {
+                const socket = io({ transports: ['polling', 'websocket'] });
+                socket.on('jar_gift', onGift);
+                socket.on('jar_reset', resetJar);
+                socket.on('jar_challenge', d => {
+                    challengeText = (d && d.text) ? d.text : '';
+                    updateHud();
+                });
+            } catch (err) {
+                console.warn('Socket unavailable.', err);
+            }
+        }
 
         // Testing: Space = random demo gift, R = reset, keys 1-5 = preset coin amounts
         const DEMO = [

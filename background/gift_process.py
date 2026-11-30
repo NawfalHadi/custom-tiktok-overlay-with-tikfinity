@@ -52,28 +52,99 @@ def emit_gift_streak(username, avatar_url, gift_name, diamond_count, repeat_coun
     return total_streak
 
 
-def process_gift_event(res):
-    """Handle a TikTok gift event in-process without loopback HTTP/Socket.IO calls."""
-    if not res or res.get("event") != "gift":
-        return
+def detect_gift(res):
+    """Parse and validate a TikTok/TikFinity gift event payload.
+
+    Returns a normalized dict with coin totals and combo completion status,
+    or None if the payload is not a valid gift event.
+    """
+    if not isinstance(res, dict) or res.get("event") != "gift":
+        return None
+
+    data = res.get("data")
+    if not isinstance(data, dict):
+        return None
 
     try:
-        data = res.get("data") or {}
-        username = data.get("uniqueId") or data.get("nickname") or "User"
-        avatar_url = data.get("profilePictureUrl") or ""
         diamond_count = int(data.get("diamondCount", 0))
         repeat_count = int(data.get("repeatCount", 1))
-
-        if data.get("giftId") == MEMBER_GIFT_ID:
-            process_member_gift(username, avatar_url)
-
-        if diamond_count > 0:
-            emit_gift_streak(
-                username=username,
-                avatar_url=avatar_url,
-                gift_name=data.get("giftName", "Special Gift"),
-                diamond_count=diamond_count,
-                repeat_count=repeat_count,
-            )
     except (TypeError, ValueError) as error:
         logger.warning("[GIFT PROCESSOR] Invalid gift payload: %s", error)
+        return None
+
+    if diamond_count < 0 or repeat_count < 1:
+        return None
+
+    username = str(data.get("uniqueId") or data.get("nickname") or "User")
+    avatar_url = str(data.get("profilePictureUrl") or "")
+    gift_name = str(data.get("giftName") or "Special Gift")
+    gift_id = data.get("giftId")
+    gift_type = data.get("giftType")
+    repeat_end = data.get("repeatEnd", True)
+
+    # Streakable gifts (giftType == 1) emit intermediate ticks with repeatEnd=False.
+    is_combo_end = (gift_type != 1) or bool(repeat_end)
+    coins = diamond_count * repeat_count
+
+    return {
+        "username": username,
+        "avatar_url": avatar_url,
+        "gift_id": gift_id,
+        "gift_name": gift_name,
+        "diamond_count": diamond_count,
+        "repeat_count": repeat_count,
+        "coins": coins,
+        "is_combo_end": is_combo_end,
+    }
+
+
+def emit_jar_gift(username, coins, gift_name="Special Gift", repeat_count=1, avatar_url=""):
+    """Broadcast a detected gift's coin increase to the Jar Overlay HUD."""
+    coin_amount = int(coins)
+    if coin_amount <= 0:
+        return None
+
+    payload = {
+        "username": username,
+        "coins": coin_amount,
+        "giftName": gift_name,
+        "repeatCount": max(1, int(repeat_count)),
+        "avatarUrl": avatar_url,
+    }
+    socketio.emit("jar_gift", payload)
+    logger.info(
+        "[JAR GIFT] @%s sent %s x%d (+%d coins)",
+        username,
+        gift_name,
+        payload["repeatCount"],
+        coin_amount,
+    )
+    return payload
+
+
+def process_gift_event(res):
+    """Handle a TikTok gift event in-process without loopback HTTP/Socket.IO calls."""
+    gift = detect_gift(res)
+    if not gift:
+        return
+
+    if gift["gift_id"] == MEMBER_GIFT_ID:
+        process_member_gift(gift["username"], gift["avatar_url"])
+
+    if gift["diamond_count"] > 0:
+        emit_gift_streak(
+            username=gift["username"],
+            avatar_url=gift["avatar_url"],
+            gift_name=gift["gift_name"],
+            diamond_count=gift["diamond_count"],
+            repeat_count=gift["repeat_count"],
+        )
+
+        if gift["is_combo_end"] and gift["coins"] > 0:
+            emit_jar_gift(
+                username=gift["username"],
+                coins=gift["coins"],
+                gift_name=gift["gift_name"],
+                repeat_count=gift["repeat_count"],
+                avatar_url=gift["avatar_url"],
+            )

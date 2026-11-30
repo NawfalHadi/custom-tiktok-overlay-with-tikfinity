@@ -25,6 +25,11 @@ def gift_hud_page():
     return render_template("hud/gift-hud.html")
 
 
+@hud_bp.route("/jar-hud")
+def jar_hud_page():
+    return render_template("hud/jar-hud.html")
+
+
 @hud_bp.route("/info")
 def info_page():
     """Join notification HUD."""

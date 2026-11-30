@@ -1,7 +1,7 @@
 from flask import Blueprint, jsonify, render_template, request
 
 from background.event_dispatcher import dispatch_tiktok_event
-from background.gift_process import emit_gift_streak
+from background.gift_process import emit_gift_streak, emit_jar_gift
 from utils.auth import role_required, roles_allowed
 from utils.config import ENABLE_DEV_TOOLS
 from utils.extensions import socketio
@@ -42,7 +42,16 @@ def gift_event_endpoint():
         diamond_count=diamond_count,
         repeat_count=repeat_count,
     )
-    return jsonify({"status": "success", "total_streak": total_streak}), 200
+    coins = max(0, diamond_count) * max(1, repeat_count)
+    if coins > 0:
+        emit_jar_gift(
+            username=username,
+            coins=coins,
+            gift_name=gift_name,
+            repeat_count=repeat_count,
+            avatar_url=avatar_url,
+        )
+    return jsonify({"status": "success", "total_streak": total_streak, "coins": coins}), 200
 
 
 @gift_bp.route("/breaktriger", methods=["POST"])
