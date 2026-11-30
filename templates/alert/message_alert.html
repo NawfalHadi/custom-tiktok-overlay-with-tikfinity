@@ -386,7 +386,9 @@
       initAudioContext();
       const uname = username || 'VIEWER';
       const text = message || 'Sent a message!';
-      const avatar = avatarUrl || PLACEHOLDER_AVATAR;
+      const avatar = /^https?:\/\//i.test(String(avatarUrl || '').trim())
+        ? escapeHtml(String(avatarUrl).trim())
+        : PLACEHOLDER_AVATAR;
 
       // Limit max alerts visible simultaneously
       while (container.children.length >= CONFIG.maxAlerts) {
@@ -409,7 +411,7 @@
             </div>
           </div>
           <div class="details">
-            <span class="username">@${uname}</span>
+            <span class="username">@${escapeHtml(uname)}</span>
             <p class="message-text">${escapeHtml(text)}</p>
           </div>
         </div>
