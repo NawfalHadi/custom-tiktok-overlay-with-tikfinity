@@ -3,7 +3,6 @@ import logging
 import threading
 import time
 
-from controller.points_controller import get_leaderboards
 from utils.config import (
     ACTIVITY_TIMEOUT,
     CHAT_POINT_REWARD,
@@ -20,6 +19,7 @@ from utils.db import (
     add_points,
     db_connection,
     find_viewer,
+    get_leaderboards,
     get_or_create_viewer,
     member_multiplier,
 )

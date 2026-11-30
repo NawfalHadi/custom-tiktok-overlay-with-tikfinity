@@ -1,12 +1,56 @@
+from collections import defaultdict, deque
 import logging
+import threading
+import time
 
-from background.streak_process import log_and_calculate_streak
-from utils.config import MEMBER_GIFT_ID, STREAK_TARGET_COINS
+from utils.config import MEMBER_GIFT_ID, STREAK_TARGET_COINS, STREAK_WINDOW
 from utils.db import add_member, db_connection, get_or_create_viewer
 from utils.extensions import socketio
 from utils.state import update_upeti_state
 
 logger = logging.getLogger(__name__)
+
+_streak_lock = threading.Lock()
+_user_streaks = defaultdict(deque)  # { username: deque[(timestamp, coins)] }
+
+
+def _prune_expired_streaks(now_ts):
+    cutoff = now_ts - STREAK_WINDOW
+    empty_users = []
+    for user, entries in _user_streaks.items():
+        while entries and entries[0][0] < cutoff:
+            entries.popleft()
+        if not entries:
+            empty_users.append(user)
+    for user in empty_users:
+        del _user_streaks[user]
+
+
+def log_and_calculate_streak(username, diamond_count, repeat_count, now_ts=None):
+    """Record a gift in the 5-second sliding window and return the user's window total."""
+    ts = time.time() if now_ts is None else now_ts
+    coin_value = max(0, int(diamond_count)) * max(1, int(repeat_count))
+
+    with _streak_lock:
+        _prune_expired_streaks(ts)
+        entries = _user_streaks[username]
+        entries.append((ts, coin_value))
+        active_streak_coins = sum(coins for _, coins in entries)
+
+    logger.info(
+        "[STREAK] @%s added %d coins. %.0fs window total: %d coins.",
+        username,
+        coin_value,
+        STREAK_WINDOW,
+        active_streak_coins,
+    )
+    return active_streak_coins
+
+
+def reset_streaks():
+    """Clear in-memory streak state (primarily for tests)."""
+    with _streak_lock:
+        _user_streaks.clear()
 
 
 def process_member_gift(username, profile_url=""):
