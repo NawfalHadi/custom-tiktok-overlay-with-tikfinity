@@ -13,7 +13,25 @@ DB_PATH = BASE_DIR / "datas" / "viewers.db"
 BIN_DIR = BASE_DIR / "bin"
 
 SERVER_URL = os.environ.get("SERVER_URL", "http://127.0.0.1:5000")
-TIKFINITY_WS_URL = os.environ.get("TIKFINITY_WS_URL", "ws://localhost:21213/")
+
+def _parse_int_env(name, default, minimum=1):
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
+# TikTokLive (isaackogan/TikTokLive) settings
+TIKTOK_UNIQUE_ID = os.environ.get("TIKTOK_UNIQUE_ID", "@buergerteriyaki").strip()
+SIGN_API_KEY = (
+    os.environ.get("SIGN_API_KEY")
+    or os.environ.get("EULER_SIGN_API_KEY")
+    or ""
+).strip()
+OFFLINE_POLL_INTERVAL = _parse_int_env("TIKTOK_OFFLINE_POLL_INTERVAL", default=25, minimum=5)
 RECONNECT_DELAY = 5  # seconds
 
 # Security & environment flags
