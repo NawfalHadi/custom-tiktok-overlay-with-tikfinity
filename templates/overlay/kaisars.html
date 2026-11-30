@@ -84,45 +84,42 @@
         </div>
     </div>
 
-    <!-- SCRIPT WEBSOCKET UNTUK MENANGKAP GIFT -->
+    <!-- SCRIPT SOCKET.IO UNTUK MENANGKAP GIFT -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
     <script>
-        // Menghubungkan ke WebSocket lokal (misal TikFinity / TikTok Live Bridge)
-        const ws = new WebSocket("ws://localhost:21213/");
+        function escapeHtml(str) {
+            return String(str ?? '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
 
-        ws.onmessage = function (event) {
-            try {
-                const res = JSON.parse(event.data);
-                
-                // Cek apakah event yang masuk adalah 'gift'
-                if (res.event === "gift") {
-                    const d = res.data;
-                    
-                    // Filter berdasarkan ID Gift (misal: 7934 untuk "Heart Me" sesuai data sebelumnya)
-                    const giftId = d.giftId || (d.gift && d.gift.gift_id);
-                    
-                    if (giftId === 7934) {
-                        const username = d.uniqueId || d.nickname || "User";
-                        const avatarUrl = d.profilePictureUrl || (d.userDetails && d.userDetails.profilePictureUrls ? d.userDetails.profilePictureUrls[0] : "");
+        function safeImageUrl(url) {
+            const cleaned = String(url || '').trim();
+            return /^https?:\/\//i.test(cleaned) ? cleaned : '';
+        }
 
-                        // Perbarui teks username secara dinamis
-                        const userTitleEl = document.getElementById('user-title');
-                        userTitleEl.innerHTML = `@${username} <span class="text-white font-normal">telah menjadi kaisar</span>`;
+        const socket = io({ transports: ['polling', 'websocket'] });
 
-                        // Perbarui foto profil jika tersedia
-                        if (avatarUrl) {
-                            document.getElementById('user-avatar').src = avatarUrl;
-                        }
+        socket.on('tiktok_event', (res) => {
+            if (!res || res.event !== 'gift') return;
+            const d = res.data || {};
+            const giftId = d.giftId || (d.gift && d.gift.gift_id);
 
-                        console.log(`Trigger Kaisar aktif untuk: @${username} (Gift ID: ${giftId})`);
-                    }
+            if (Number(giftId) === 7934) {
+                const username = d.uniqueId || d.nickname || 'User';
+                const avatarUrl = safeImageUrl(
+                    d.profilePictureUrl ||
+                    (d.userDetails && d.userDetails.profilePictureUrls ? d.userDetails.profilePictureUrls[0] : '')
+                );
+
+                const userTitleEl = document.getElementById('user-title');
+                userTitleEl.innerHTML = `@${escapeHtml(username)} <span class="text-white font-normal">telah menjadi kaisar</span>`;
+
+                if (avatarUrl) {
+                    document.getElementById('user-avatar').src = avatarUrl;
                 }
-            } catch (err) {
-                console.error("Gagal memparsing data WebSocket:", err);
             }
-        };
-
-        ws.onopen = () => console.log("Terhubung ke WebSocket Gift Listener!");
-        ws.onclose = () => console.log("Koneksi WebSocket terputus.");
+        });
     </script>
 </body>
 </html>

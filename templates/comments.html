@@ -12,26 +12,19 @@
         <!-- Dynamic join notifications will appear here -->
     </div>
 
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
     <script>
-        const ws = new WebSocket("ws://localhost:21213/");
+        const socket = io({ transports: ['polling', 'websocket'] });
         const joinContainer = document.getElementById('join-container');
 
-        ws.onmessage = function (event) {
-            try {
-                const res = JSON.parse(event.data);
-                
-                // Check if the event is a member join event
-                if (res.event === "member") {
-                    const d = res.data;
-                    const nickname = d.nickname || d.uniqueId || "A viewer";
-                    const profilePic = d.profilePictureUrl || "https://via.placeholder.com/150";
+        socket.on('tiktok_event', function (res) {
+            if (!res || res.event !== 'member') return;
+            const d = res.data || {};
+            const nickname = d.nickname || d.uniqueId || 'A viewer';
+            const profilePic = d.profilePictureUrl || 'https://via.placeholder.com/150';
 
-                    showJoinAlert(nickname, profilePic);
-                }
-            } catch (e) {
-                console.error("Error parsing websocket message:", e);
-            }
-        };
+            showJoinAlert(nickname, profilePic);
+        });
 
         function escapeHtml(str) {
             return String(str ?? '').replace(/[&<>"']/g, c => ({
