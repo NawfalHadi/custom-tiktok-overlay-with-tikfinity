@@ -8,3 +8,4 @@ __pycache__/
 *.exe
 backup/
 datas/pending_registrations.json
+REFACTOR_CHANGELOG.md
