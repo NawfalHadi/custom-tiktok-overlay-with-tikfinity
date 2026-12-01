@@ -26,11 +26,13 @@ from controller.auth_controller import (
 )
 from datas.init import initialize_database
 from listener import (
+    TikTokListenerController,
     normalize_comment_event,
     normalize_emote_chat_event,
     normalize_follow_event,
     normalize_gift_event,
     normalize_join_event,
+    normalize_unique_id,
 )
 from main import create_app
 from utils.db import get_leaderboards
@@ -339,6 +341,31 @@ class ProjectRefactorTestCase(unittest.TestCase):
         # FollowEvent & JoinEvent
         self.assertEqual(normalize_follow_event(SimpleNamespace(user=fake_user))["event"], "follow")
         self.assertEqual(normalize_join_event(SimpleNamespace(user=fake_user))["event"], "member")
+
+    def test_listener_controller_username_and_state(self):
+        self.assertEqual(normalize_unique_id("buergerteriyaki"), "@buergerteriyaki")
+        self.assertEqual(normalize_unique_id("  @@buergerteriyaki  "), "@buergerteriyaki")
+        self.assertEqual(normalize_unique_id("   "), "")
+
+        states = []
+        controller = TikTokListenerController(
+            socketio=None,
+            unique_id="buergerteriyaki",
+            on_state_change=states.append,
+        )
+        initial = controller.get_state()
+        self.assertEqual(initial["unique_id"], "@buergerteriyaki")
+        self.assertEqual(initial["status"], "IDLE")
+        self.assertFalse(initial["running"])
+
+        ok_empty, _ = controller.set_username("   ")
+        self.assertFalse(ok_empty)
+
+        ok_change, normalized = controller.set_username("new_streamer")
+        self.assertTrue(ok_change)
+        self.assertEqual(normalized, "@new_streamer")
+        self.assertEqual(controller.get_state()["unique_id"], "@new_streamer")
+        self.assertTrue(len(states) >= 1)
 
 
 if __name__ == "__main__":
