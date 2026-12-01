@@ -1,16 +1,25 @@
 import logging
 import os
 import secrets
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Project root: utils/config.py -> two levels up
-BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR / ".env")
+# When bundled with PyInstaller (--onefile), APP_DIR is next to the .exe (writable: .env, datas/viewers.db)
+# and BUNDLE_DIR is sys._MEIPASS (read-only bundled templates/, static/, datas/migrate_*.py).
+IS_FROZEN = getattr(sys, "frozen", False)
+APP_DIR = (
+    Path(sys.executable).resolve().parent
+    if IS_FROZEN
+    else Path(__file__).resolve().parent.parent
+)
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
+BASE_DIR = APP_DIR
+load_dotenv(APP_DIR / ".env")
 
-DB_PATH = BASE_DIR / "datas" / "viewers.db"
-BIN_DIR = BASE_DIR / "bin"
+DB_PATH = APP_DIR / "datas" / "viewers.db"
+BIN_DIR = APP_DIR / "bin"
 
 SERVER_URL = os.environ.get("SERVER_URL", "http://127.0.0.1:5000")
 

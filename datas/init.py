@@ -3,11 +3,20 @@ import importlib.util
 import logging
 from pathlib import Path
 import sqlite3
+import sys
 
 logger = logging.getLogger(__name__)
 
-DB_PATH = Path(__file__).resolve().with_name("viewers.db")
-BASE_DIR = Path(__file__).resolve().parent
+_IS_FROZEN = getattr(sys, "frozen", False)
+_APP_DIR = (
+    Path(sys.executable).resolve().parent
+    if _IS_FROZEN
+    else Path(__file__).resolve().parent.parent
+)
+_BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", _APP_DIR))
+
+DB_PATH = _APP_DIR / "datas" / "viewers.db"
+BASE_DIR = _BUNDLE_DIR / "datas"
 
 
 def initialize_database(db_path=None):

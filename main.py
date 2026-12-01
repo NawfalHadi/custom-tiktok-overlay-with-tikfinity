@@ -1,6 +1,14 @@
 import logging
+import os
 import sys
 import threading
+
+# In PyInstaller windowed mode (console=False), sys.stdout/sys.stderr are None.
+# Redirect them to os.devnull so Werkzeug/Click/print calls never crash.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 from flask import Flask
 
@@ -12,7 +20,7 @@ from routes.auth_routes import auth_bp
 from routes.controls_routes import controls_bp
 from routes.overlay_routes import overlay_bp
 from routes.webhook_routes import webhook_bp
-from utils.config import SECRET_KEY
+from utils.config import BUNDLE_DIR, SECRET_KEY
 from utils.extensions import socketio
 
 logger = logging.getLogger(__name__)
@@ -32,7 +40,11 @@ def create_app(init_db=True):
     if init_db:
         initialize_database()
 
-    application = Flask(__name__, template_folder="templates")
+    application = Flask(
+        __name__,
+        template_folder=str(BUNDLE_DIR / "templates"),
+        static_folder=str(BUNDLE_DIR / "static"),
+    )
     application.secret_key = SECRET_KEY
 
     application.register_blueprint(auth_bp)

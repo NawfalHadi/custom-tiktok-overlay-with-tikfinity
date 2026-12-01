@@ -6,6 +6,8 @@ __pycache__/
 *.db-shm
 *.csv
 *.exe
+build/
+dist/
 backup/
 datas/pending_registrations.json
 REFACTOR_CHANGELOG.md
