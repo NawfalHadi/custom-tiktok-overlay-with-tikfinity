@@ -1,4 +1,5 @@
 import logging
+import sys
 import threading
 
 from flask import Flask
@@ -6,13 +7,15 @@ from flask import Flask
 from background.event_dispatcher import start_event_dispatcher
 from background.point_process import start_point_workers
 from datas.init import initialize_database
-from listener import run_tiktok_listener
+from listener import TikTokListenerController
 from routes.auth_routes import auth_bp
 from routes.controls_routes import controls_bp
 from routes.overlay_routes import overlay_bp
 from routes.webhook_routes import webhook_bp
 from utils.config import SECRET_KEY
 from utils.extensions import socketio
+
+logger = logging.getLogger(__name__)
 
 
 def configure_logging():
@@ -44,17 +47,71 @@ def create_app(init_db=True):
 app = create_app(init_db=True)
 
 
-if __name__ == "__main__":
-    configure_logging()
-    start_event_dispatcher()
-    start_point_workers()
+_backend_lock = threading.Lock()
+_backend_started = False
 
-    listener_thread = threading.Thread(
-        target=run_tiktok_listener,
-        args=(socketio,),
-        name="tiktok-live-listener",
-        daemon=True,
+
+def _run_server():
+    logger.info("Starting Flask + Socket.IO server on http://localhost:5000")
+    socketio.run(
+        app,
+        host="0.0.0.0",
+        port=5000,
+        debug=False,
+        use_reloader=False,
+        allow_unsafe_werkzeug=True,
     )
-    listener_thread.start()
 
-    socketio.run(app, host="0.0.0.0", port=5000, debug=False)
+
+def start_backend_services():
+    """Start event dispatcher, point workers, and Flask + Socket.IO server once."""
+    global _backend_started
+    with _backend_lock:
+        if _backend_started:
+            return False
+        start_event_dispatcher()
+        start_point_workers()
+        server_thread = threading.Thread(
+            target=_run_server,
+            name="flask-socketio-server",
+            daemon=True,
+        )
+        server_thread.start()
+        _backend_started = True
+        return True
+
+
+def main():
+    configure_logging()
+    headless = "--headless" in sys.argv
+    controller = TikTokListenerController(socketio)
+
+    if headless:
+        start_event_dispatcher()
+        start_point_workers()
+        controller.start()
+        _run_server()
+        return
+
+    try:
+        from ui.launcher import LauncherUI
+    except Exception as exc:
+        logger.warning("Desktop UI unavailable (%s); falling back to headless mode.", exc)
+        start_event_dispatcher()
+        start_point_workers()
+        controller.start()
+        _run_server()
+        return
+
+    # Only run the UI on launch; server & listener start when START is clicked
+    ui = LauncherUI(
+        controller,
+        server_url="http://localhost:5000",
+        on_start_server=start_backend_services,
+    )
+    logger.info("Control Center ready — click START to launch the web server and TikTok LIVE listener.")
+    ui.run()
+
+
+if __name__ == "__main__":
+    main()

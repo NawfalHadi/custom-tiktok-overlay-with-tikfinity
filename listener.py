@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import threading
 
 from background.event_dispatcher import dispatch_tiktok_event
 from utils.config import (
@@ -10,6 +11,12 @@ from utils.config import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def normalize_unique_id(raw_username):
+    """Clean and normalize a TikTok username (always prefixed with '@' when non-empty)."""
+    cleaned = str(raw_username or "").strip().lstrip("@").strip()
+    return f"@{cleaned}" if cleaned else ""
 
 
 def _first_url(image_obj):
@@ -240,7 +247,7 @@ def _emit_and_dispatch(socketio, payload):
     dispatch_tiktok_event(payload)
 
 
-def _create_tiktok_client(unique_id, socketio):
+def _create_tiktok_client(unique_id, socketio, on_status=None, on_event=None):
     """Create and configure a TikTokLiveClient with all event handlers bound."""
     from TikTokLive import TikTokLiveClient
     from TikTokLive.client.web.web_settings import WebDefaults
@@ -259,42 +266,66 @@ def _create_tiktok_client(unique_id, socketio):
 
     client = TikTokLiveClient(unique_id=unique_id)
 
+    def _handle(payload):
+        if on_event:
+            on_event(payload.get("event"))
+        _emit_and_dispatch(socketio, payload)
+
     @client.on(ConnectEvent)
     async def on_connect(event: ConnectEvent):
-        logger.info("Connected to TikTok LIVE for %s (room_id=%s)", unique_id, getattr(event, "room_id", "unknown"))
+        room_id = getattr(event, "room_id", "unknown")
+        logger.info("Connected to TikTok LIVE for %s (room_id=%s)", unique_id, room_id)
+        if on_status:
+            on_status("CONNECTED", f"LIVE on {unique_id} (Room {room_id})")
 
     @client.on(DisconnectEvent)
     async def on_disconnect(_: DisconnectEvent):
         logger.info("Disconnected from TikTok LIVE for %s", unique_id)
+        if on_status:
+            on_status("DISCONNECTED", f"Disconnected from {unique_id}")
 
     @client.on(CommentEvent)
     async def on_comment(event: CommentEvent):
-        _emit_and_dispatch(socketio, normalize_comment_event(event))
+        _handle(normalize_comment_event(event))
 
     @client.on(EmoteChatEvent)
     async def on_emote_chat(event: EmoteChatEvent):
-        _emit_and_dispatch(socketio, normalize_emote_chat_event(event))
+        _handle(normalize_emote_chat_event(event))
 
     @client.on(GiftEvent)
     async def on_gift(event: GiftEvent):
-        _emit_and_dispatch(socketio, normalize_gift_event(event))
+        _handle(normalize_gift_event(event))
 
     @client.on(FollowEvent)
     async def on_follow(event: FollowEvent):
-        _emit_and_dispatch(socketio, normalize_follow_event(event))
+        _handle(normalize_follow_event(event))
 
     @client.on(JoinEvent)
     async def on_join(event: JoinEvent):
-        _emit_and_dispatch(socketio, normalize_join_event(event))
+        _handle(normalize_join_event(event))
 
     return client
 
 
-async def listen(socketio, unique_id=None):
+async def _sleep_or_stop(seconds, stop_event):
+    """Sleep up to `seconds`, waking up early if stop_event is set."""
+    if stop_event is None:
+        await asyncio.sleep(seconds)
+        return
+    elapsed = 0.0
+    step = 0.25
+    while elapsed < seconds and not stop_event.is_set():
+        await asyncio.sleep(min(step, seconds - elapsed))
+        elapsed += step
+
+
+async def listen(socketio, unique_id=None, stop_event=None, on_status=None, on_event=None, on_client=None):
     """Keep Flask always online while polling/connecting to TikTok LIVE in the background."""
-    target_id = (unique_id or TIKTOK_UNIQUE_ID or "").strip()
+    target_id = normalize_unique_id(unique_id or TIKTOK_UNIQUE_ID)
     if not target_id:
         logger.error("TIKTOK_UNIQUE_ID is not configured; TikTok listener will not start.")
+        if on_status:
+            on_status("ERROR", "Username is empty")
         return
 
     try:
@@ -306,6 +337,8 @@ async def listen(socketio, unique_id=None):
             logger.error(
                 "TikTokLive is not installed. Run 'pip install -r requirements.txt' to enable live events."
             )
+            if on_status:
+                on_status("ERROR", "TikTokLive package not installed")
             return
 
     if not SIGN_API_KEY:
@@ -316,10 +349,15 @@ async def listen(socketio, unique_id=None):
 
     was_offline = False
 
-    while True:
+    while stop_event is None or not stop_event.is_set():
         client = None
         try:
-            client = _create_tiktok_client(target_id, socketio)
+            if on_status and not was_offline:
+                on_status("CHECKING", f"Checking live status for {target_id}...")
+
+            client = _create_tiktok_client(target_id, socketio, on_status=on_status, on_event=on_event)
+            if on_client:
+                on_client(client, asyncio.get_running_loop())
 
             if not await client.is_live():
                 if not was_offline:
@@ -329,13 +367,19 @@ async def listen(socketio, unique_id=None):
                         OFFLINE_POLL_INTERVAL,
                     )
                     was_offline = True
-                await asyncio.sleep(OFFLINE_POLL_INTERVAL)
+                if on_status:
+                    on_status("OFFLINE", f"{target_id} is offline — polling every {OFFLINE_POLL_INTERVAL}s")
+                await _sleep_or_stop(OFFLINE_POLL_INTERVAL, stop_event)
                 continue
 
             was_offline = False
             logger.info("%s is LIVE! Connecting to TikTok Webcast...", target_id)
+            if on_status:
+                on_status("CONNECTING", f"Connecting to {target_id}...")
             await client.connect()
         except UserOfflineError:
+            if stop_event is not None and stop_event.is_set():
+                break
             if not was_offline:
                 logger.info(
                     "%s went offline. Polling again in %ss...",
@@ -343,21 +387,196 @@ async def listen(socketio, unique_id=None):
                     OFFLINE_POLL_INTERVAL,
                 )
                 was_offline = True
-            await asyncio.sleep(OFFLINE_POLL_INTERVAL)
+            if on_status:
+                on_status("OFFLINE", f"{target_id} went offline — retrying in {OFFLINE_POLL_INTERVAL}s")
+            await _sleep_or_stop(OFFLINE_POLL_INTERVAL, stop_event)
+        except asyncio.CancelledError:
+            break
         except Exception as exc:
+            if stop_event is not None and stop_event.is_set():
+                break
             logger.warning(
                 "TikTokLive listener error for %s (%s). Retrying in %ss...",
                 target_id,
                 exc,
                 RECONNECT_DELAY,
             )
-            await asyncio.sleep(RECONNECT_DELAY)
+            if on_status:
+                on_status("ERROR", f"Error: {exc} (retrying in {RECONNECT_DELAY}s)")
+            await _sleep_or_stop(RECONNECT_DELAY, stop_event)
         finally:
+            if on_client:
+                on_client(None, None)
             if client is not None and getattr(client, "connected", False):
                 try:
                     await client.disconnect()
                 except Exception:
                     pass
+
+
+class TikTokListenerController:
+    """Thread-safe controller to start, stop, monitor, and switch usernames for the TikTokLive listener."""
+
+    def __init__(self, socketio, unique_id=None, on_state_change=None):
+        self._socketio = socketio
+        self._lock = threading.Lock()
+        self._unique_id = normalize_unique_id(unique_id or TIKTOK_UNIQUE_ID)
+        self._status = "IDLE"
+        self._detail = "Ready — click START to listen"
+        self._running = False
+        self._stop_event = None
+        self._thread = None
+        self._active_client = None
+        self._active_loop = None
+        self._on_state_change = on_state_change
+        self._stats = {"chat": 0, "gift": 0, "follow": 0, "member": 0}
+
+    def _notify(self):
+        if self._on_state_change:
+            try:
+                self._on_state_change(self.get_state())
+            except Exception:
+                logger.exception("Error in listener state change callback")
+
+    def _set_status(self, status, detail):
+        with self._lock:
+            self._status = status
+            self._detail = detail
+        self._notify()
+
+    def _record_event(self, event_name):
+        if event_name not in self._stats:
+            return
+        with self._lock:
+            self._stats[event_name] += 1
+        self._notify()
+
+    def _set_active_client(self, client, loop):
+        with self._lock:
+            self._active_client = client
+            self._active_loop = loop
+
+    def get_state(self):
+        with self._lock:
+            return {
+                "unique_id": self._unique_id,
+                "status": self._status,
+                "detail": self._detail,
+                "running": self._running,
+                "stats": dict(self._stats),
+            }
+
+    def set_username(self, new_username):
+        """Update target username. Returns (ok, normalized_username_or_error)."""
+        normalized = normalize_unique_id(new_username)
+        if not normalized:
+            return False, "Username cannot be empty."
+
+        with self._lock:
+            changed = normalized != self._unique_id
+            was_running = self._running
+            self._unique_id = normalized
+
+        if changed:
+            logger.info("[LISTENER] Target username changed to %s", normalized)
+            if was_running:
+                self.stop()
+                self.start(normalized)
+            else:
+                self._set_status("IDLE", f"Ready for {normalized} — click START to listen")
+        return True, normalized
+
+    def start(self, unique_id=None):
+        """Start listening to TikTok LIVE in a background daemon thread."""
+        with self._lock:
+            if unique_id is not None:
+                normalized = normalize_unique_id(unique_id)
+                if not normalized:
+                    return False, "Username cannot be empty."
+                self._unique_id = normalized
+
+            if not self._unique_id:
+                return False, "Username cannot be empty."
+
+            if self._running:
+                return False, f"Already listening to {self._unique_id}."
+
+            target_id = self._unique_id
+            stop_event = threading.Event()
+            self._stop_event = stop_event
+            self._running = True
+            self._status = "STARTING"
+            self._detail = f"Starting listener for {target_id}..."
+
+        self._notify()
+        logger.info("[LISTENER] Starting TikTokLive listener for %s...", target_id)
+
+        def _runner():
+            try:
+                asyncio.run(
+                    listen(
+                        self._socketio,
+                        unique_id=target_id,
+                        stop_event=stop_event,
+                        on_status=self._set_status,
+                        on_event=self._record_event,
+                        on_client=self._set_active_client,
+                    )
+                )
+            finally:
+                with self._lock:
+                    if self._stop_event is stop_event:
+                        self._running = False
+                        self._active_client = None
+                        self._active_loop = None
+                        if self._status not in ("ERROR",):
+                            self._status = "STOPPED"
+                            self._detail = f"Stopped ({self._unique_id})"
+                self._notify()
+
+        thread = threading.Thread(
+            target=_runner,
+            name=f"tiktok-live-{target_id.lstrip('@')}",
+            daemon=True,
+        )
+        with self._lock:
+            self._thread = thread
+        thread.start()
+        return True, f"Started listener for {target_id}"
+
+    def stop(self):
+        """Stop the active TikTok LIVE listener cleanly."""
+        with self._lock:
+            if not self._running:
+                return False
+            stop_event = self._stop_event
+            client = self._active_client
+            loop = self._active_loop
+            thread = self._thread
+            self._status = "STOPPING"
+            self._detail = f"Stopping listener for {self._unique_id}..."
+
+        self._notify()
+        logger.info("[LISTENER] Stopping TikTokLive listener...")
+
+        if stop_event:
+            stop_event.set()
+
+        if client is not None and loop is not None and loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(client.disconnect(), loop)
+            except Exception:
+                pass
+
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=3.0)
+
+        with self._lock:
+            self._running = False
+            self._status = "STOPPED"
+            self._detail = f"Stopped ({self._unique_id})"
+        self._notify()
+        return True
 
 
 def run_tiktok_listener(socketio, unique_id=None):
