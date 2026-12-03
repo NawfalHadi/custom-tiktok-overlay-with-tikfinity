@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Top Likers Hari Ini - DGCB HUD</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Bungee&family=Rubik:wght@500;700;900&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --pink: #ff2d6f;
+            --rose: #ff6b9d;
+            --acid: #e6ff1a;
+            --yellow: #fff275;
+            --white: #ffffff;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: 'Rubik', sans-serif;
+            background: transparent;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            user-select: none;
+        }
+
+        .readable {
+            text-shadow: 0 2px 0 #000, 0 0 10px rgba(0, 0, 0, 0.85), 0 0 2px #000;
+        }
+
+        .title-font { font-family: 'Bungee', sans-serif; }
+
+        .grad-pink {
+            background: linear-gradient(90deg, var(--pink), var(--rose), var(--yellow));
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+            filter: drop-shadow(0 2px 0 #000);
+        }
+
+        @keyframes rowIn {
+            0%   { transform: translateX(-24px); opacity: 0; }
+            100% { transform: translateX(0); opacity: 1; }
+        }
+        .row-in { opacity: 0; animation: rowIn 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+
+        .reward-note {
+            margin-top: 0.75rem;
+            color: var(--white);
+            font-size: 0.8rem;
+            font-weight: 900;
+            letter-spacing: 0.03em;
+            line-height: 1.35;
+        }
+
+        .highlight {
+            color: var(--acid);
+        }
+    </style>
+</head>
+<body class="relative">
+
+    <div id="likers-board" class="absolute left-[4vw] top-[16vh] w-[20vw] min-w-[260px] max-w-[340px] flex flex-col gap-2">
+        <h2 class="title-font grad-pink text-base mb-1">❤️ TOP LIKERS HARI INI</h2>
+
+        <ul id="likers-rows" class="flex flex-col gap-2">
+            <li class="text-xs font-bold uppercase text-pink-200/80 readable">Belum ada like hari ini...</li>
+        </ul>
+
+        <p id="reward-text" class="reward-note readable">
+            TOP 3 DAPAT <span class="highlight">500</span>, <span class="highlight">250</span> &amp; <span class="highlight">100</span> POIN<br>
+            WAJIB KETIK <span class="highlight">!JOIN</span> DI CHAT!
+        </p>
+    </div>
+
+    <script>
+        const MAX_LIKERS = 5;
+
+        function escapeHtml(str) {
+            return String(str ?? '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
+
+        function safeAvatar(v) {
+            const url = String(v.avatar || '').trim();
+            if (/^https?:\/\//i.test(url)) return escapeHtml(url);
+            return `https://ui-avatars.com/api/?name=${encodeURIComponent(v.username || 'U')}&background=ff2d6f&color=fff&bold=true`;
+        }
+
+        function updateRewardCaption(rewards) {
+            if (!Array.isArray(rewards) || rewards.length < 3) return;
+            const [r1, r2, r3] = rewards.map(n => Number(n || 0).toLocaleString('id-ID'));
+            document.getElementById('reward-text').innerHTML =
+                `TOP 3 DAPAT <span class="highlight">${r1}</span>, <span class="highlight">${r2}</span> &amp; <span class="highlight">${r3}</span> POIN<br>` +
+                `WAJIB KETIK <span class="highlight">!JOIN</span> DI CHAT!`;
+        }
+
+        function renderLikers(data) {
+            const list = document.getElementById('likers-rows');
+            const items = Array.isArray(data) ? data : (data && Array.isArray(data.likers) ? data.likers : []);
+            if (data && Array.isArray(data.rewards)) {
+                updateRewardCaption(data.rewards);
+            }
+
+            if (items.length === 0) {
+                list.innerHTML = `<li class="text-xs font-bold uppercase text-pink-200/80 readable">Belum ada like hari ini...</li>`;
+                return;
+            }
+
+            list.innerHTML = items.slice(0, MAX_LIKERS).map((v, i) => `
+                <li class="row-in flex items-center gap-2" style="animation-delay: ${i * 0.06}s">
+                    <span class="title-font grad-pink text-lg w-6 shrink-0">${i + 1}</span>
+                    <img src="${safeAvatar(v)}" alt="" class="w-8 h-8 rounded-full shrink-0 border-2 ${i < 3 ? 'border-yellow-300' : 'border-pink-400'} object-cover">
+                    <div class="flex-1 min-w-0 readable">
+                        <p class="text-sm font-black uppercase ${i < 3 ? 'text-yellow-200' : 'text-pink-100'} truncate">${escapeHtml(v.username)}</p>
+                    </div>
+                    <p class="text-sm font-black text-pink-300 shrink-0 readable">❤ ${Number(v.likes || 0).toLocaleString('id-ID')}</p>
+                </li>
+            `).join('');
+        }
+
+        // Load initial today's likers + configured rewards
+        fetch('/api/likers')
+            .then(r => r.json())
+            .then(renderLikers)
+            .catch(() => {});
+
+        const socket = io({ transports: ['polling', 'websocket'] });
+        socket.on('likers_update', renderLikers);
+        socket.on('settings_update', (s) => {
+            if (s && Array.isArray(s.liker_rewards)) {
+                updateRewardCaption(s.liker_rewards);
+            }
+        });
+    </script>
+</body>
+</html>

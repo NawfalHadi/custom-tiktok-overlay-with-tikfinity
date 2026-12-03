@@ -3,6 +3,7 @@ import queue
 import threading
 
 from background.gift_process import process_gift_event
+from background.like_process import process_like_event
 from background.message_process import process_message_event
 from background.point_process import process_point_event
 
@@ -19,6 +20,7 @@ def handle_tiktok_event_sync(event_payload):
         return
     process_message_event(event_payload)
     process_gift_event(event_payload)
+    process_like_event(event_payload)
     process_point_event(event_payload)
 
 

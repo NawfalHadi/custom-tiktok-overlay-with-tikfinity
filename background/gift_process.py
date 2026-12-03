@@ -1,56 +1,89 @@
-from collections import defaultdict, deque
+from datetime import datetime
 import logging
 import threading
-import time
 
-from utils.config import MEMBER_GIFT_ID, STREAK_TARGET_COINS, STREAK_WINDOW
+from utils.config import MEMBER_GIFT_ID, STREAK_TARGET_COINS
 from utils.db import add_member, db_connection, get_or_create_viewer
 from utils.extensions import socketio
+from utils.settings import get_setting
 from utils.state import update_upeti_state
 
 logger = logging.getLogger(__name__)
 
 _streak_lock = threading.Lock()
-_user_streaks = defaultdict(deque)  # { username: deque[(timestamp, coins)] }
+_streak_day = None
+_user_streaks = {}      # { username_lower: progress_towards_target_today }
+_user_today_coins = {}  # { username_lower: total_coins_sent_today }
 
 
-def _prune_expired_streaks(now_ts):
-    cutoff = now_ts - STREAK_WINDOW
-    empty_users = []
-    for user, entries in _user_streaks.items():
-        while entries and entries[0][0] < cutoff:
-            entries.popleft()
-        if not entries:
-            empty_users.append(user)
-    for user in empty_users:
-        del _user_streaks[user]
+def _today_str(day=None):
+    return day or datetime.now().strftime("%Y-%m-%d")
 
 
-def log_and_calculate_streak(username, diamond_count, repeat_count, now_ts=None):
-    """Record a gift in the 5-second sliding window and return the user's window total."""
-    ts = time.time() if now_ts is None else now_ts
+def _ensure_streak_day_unlocked(target_day):
+    global _streak_day
+    if _streak_day != target_day:
+        _user_streaks.clear()
+        _user_today_coins.clear()
+        _streak_day = target_day
+
+
+def record_today_gift_coins(username, coins, day=None):
+    """Accumulate total gift coins sent by a viewer today (for Eggy reaction tiers)."""
+    coin_amount = max(0, int(coins))
+    target_day = _today_str(day)
+    key = str(username or "user").strip().lower()
+    with _streak_lock:
+        _ensure_streak_day_unlocked(target_day)
+        new_total = _user_today_coins.get(key, 0) + coin_amount
+        _user_today_coins[key] = new_total
+        return new_total
+
+
+def get_user_today_coins(username, day=None):
+    target_day = _today_str(day)
+    key = str(username or "user").strip().lower()
+    with _streak_lock:
+        _ensure_streak_day_unlocked(target_day)
+        return _user_today_coins.get(key, 0)
+
+
+def log_and_calculate_streak(username, diamond_count, repeat_count, day=None, target_coins=None):
+    """Accumulate gift coins for today per user; reset to 0 once reaching target_coins."""
     coin_value = max(0, int(diamond_count)) * max(1, int(repeat_count))
+    target = max(1, int(target_coins if target_coins is not None else get_setting("streak_target_coins", STREAK_TARGET_COINS)))
+    target_day = _today_str(day)
+    key = str(username or "user").strip().lower()
 
     with _streak_lock:
-        _prune_expired_streaks(ts)
-        entries = _user_streaks[username]
-        entries.append((ts, coin_value))
-        active_streak_coins = sum(coins for _, coins in entries)
+        _ensure_streak_day_unlocked(target_day)
+        new_total = _user_streaks.get(key, 0) + coin_value
+        if new_total >= target:
+            # Reached goal: reset stored progress to 0 so the next gift starts counting again
+            _user_streaks[key] = 0
+            reached = True
+        else:
+            _user_streaks[key] = new_total
+            reached = False
 
     logger.info(
-        "[STREAK] @%s added %d coins. %.0fs window total: %d coins.",
+        "[STREAK] @%s added %d coins. Daily progress: %d/%d%s",
         username,
         coin_value,
-        STREAK_WINDOW,
-        active_streak_coins,
+        new_total,
+        target,
+        " (GOAL! Resetting to 0)" if reached else "",
     )
-    return active_streak_coins
+    return new_total
 
 
 def reset_streaks():
-    """Clear in-memory streak state (primarily for tests)."""
+    """Clear in-memory daily streak & today-coins state."""
+    global _streak_day
     with _streak_lock:
         _user_streaks.clear()
+        _user_today_coins.clear()
+        _streak_day = None
 
 
 def process_member_gift(username, profile_url=""):
@@ -71,18 +104,24 @@ def process_member_gift(username, profile_url=""):
 
 
 def emit_gift_streak(username, avatar_url, gift_name, diamond_count, repeat_count):
-    """Calculate sliding gift streak and broadcast HUD / Upeti transition events."""
-    total_streak = log_and_calculate_streak(username, diamond_count, repeat_count)
+    """Calculate cumulative daily gift streak and broadcast HUD / Upeti transition events."""
+    target_coins = max(1, int(get_setting("streak_target_coins", STREAK_TARGET_COINS)))
+    total_streak = log_and_calculate_streak(
+        username,
+        diamond_count,
+        repeat_count,
+        target_coins=target_coins,
+    )
 
     socketio.emit("streak_update", {
         "username": username,
         "avatarUrl": avatar_url,
-        "currentCoins": total_streak,
-        "targetCoins": STREAK_TARGET_COINS,
+        "currentCoins": min(total_streak, target_coins),
+        "targetCoins": target_coins,
         "giftName": gift_name,
     })
 
-    if total_streak >= STREAK_TARGET_COINS:
+    if total_streak >= target_coins:
         state = update_upeti_state(
             username=username,
             avatarUrl=avatar_url,
@@ -142,26 +181,34 @@ def detect_gift(res):
     }
 
 
-def emit_jar_gift(username, coins, gift_name="Special Gift", repeat_count=1, avatar_url=""):
-    """Broadcast a detected gift's coin increase to the Jar Overlay HUD."""
+def emit_jar_gift(username, coins, gift_name="Special Gift", repeat_count=1, avatar_url="", today_coins=None):
+    """Broadcast a detected gift's coin increase and viewer's daily total to the Jar Overlay HUD."""
     coin_amount = int(coins)
     if coin_amount <= 0:
         return None
 
+    accumulated = (
+        int(today_coins)
+        if today_coins is not None
+        else record_today_gift_coins(username, coin_amount)
+    )
+
     payload = {
         "username": username,
         "coins": coin_amount,
+        "todayCoins": accumulated,
         "giftName": gift_name,
         "repeatCount": max(1, int(repeat_count)),
         "avatarUrl": avatar_url,
     }
     socketio.emit("jar_gift", payload)
     logger.info(
-        "[JAR GIFT] @%s sent %s x%d (+%d coins)",
+        "[JAR GIFT] @%s sent %s x%d (+%d coins | today: %d)",
         username,
         gift_name,
         payload["repeatCount"],
         coin_amount,
+        accumulated,
     )
     return payload
 
@@ -175,7 +222,7 @@ def process_gift_event(res):
     if gift["gift_id"] == MEMBER_GIFT_ID:
         process_member_gift(gift["username"], gift["avatar_url"])
 
-    if gift["diamond_count"] > 0:
+    if gift["diamond_count"] > 0 and gift["is_combo_end"]:
         emit_gift_streak(
             username=gift["username"],
             avatar_url=gift["avatar_url"],
@@ -184,7 +231,7 @@ def process_gift_event(res):
             repeat_count=gift["repeat_count"],
         )
 
-        if gift["is_combo_end"] and gift["coins"] > 0:
+        if gift["coins"] > 0:
             emit_jar_gift(
                 username=gift["username"],
                 coins=gift["coins"],

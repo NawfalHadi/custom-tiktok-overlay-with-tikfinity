@@ -1,8 +1,11 @@
 import sqlite3
 
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, abort, jsonify, render_template, request, send_from_directory
 
+from background.like_process import get_likers_payload
+from utils.config import APP_DIR, BUNDLE_DIR
 from utils.db import db_connection, get_leaderboards
+from utils.settings import get_public_overlay_settings
 
 overlay_bp = Blueprint("overlay", __name__)
 
@@ -22,6 +25,16 @@ def _parse_limit(raw_limit, default=500):
 @overlay_bp.route("/api/leaderboards", methods=["GET"])
 def api_leaderboards():
     return jsonify(get_leaderboards())
+
+
+@overlay_bp.route("/api/likers", methods=["GET"])
+def api_likers():
+    return jsonify(get_likers_payload())
+
+
+@overlay_bp.route("/api/settings", methods=["GET"])
+def api_public_settings():
+    return jsonify(get_public_overlay_settings())
 
 
 @overlay_bp.route("/api/members", methods=["GET"])
@@ -147,3 +160,22 @@ def comments_hud_page():
 @overlay_bp.route("/jar-hud")
 def jar_hud_page():
     return render_template("hud/jar-hud.html")
+
+
+@overlay_bp.route("/likers-hud")
+def likers_hud_page():
+    return render_template("hud/likers-hud.html")
+
+
+@overlay_bp.route("/sfx/<path:filename>")
+def serve_sfx(filename):
+    """Serve custom audio SFX from writable sfx/ folder next to the .exe (fallback to bundled static/assets/sfx)."""
+    from werkzeug.exceptions import NotFound
+
+    for directory in (APP_DIR / "sfx", BUNDLE_DIR / "static" / "assets" / "sfx"):
+        if directory.is_dir():
+            try:
+                return send_from_directory(str(directory), filename)
+            except NotFound:
+                continue
+    abort(404)

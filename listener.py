@@ -9,6 +9,7 @@ from utils.config import (
     SIGN_API_KEY,
     TIKTOK_UNIQUE_ID,
 )
+from utils.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -241,6 +242,27 @@ def normalize_join_event(event):
     }
 
 
+def normalize_like_event(event):
+    """Convert a TikTokLive LikeEvent into the internal 'like' event dict."""
+    user_data = _extract_user_fields(event)
+    try:
+        like_count = int(getattr(event, "count", None) or getattr(event, "like_count", 1) or 1)
+    except (TypeError, ValueError):
+        like_count = 1
+    try:
+        total_likes = int(getattr(event, "total", None) or getattr(event, "total_like_count", 0) or 0)
+    except (TypeError, ValueError):
+        total_likes = 0
+    return {
+        "event": "like",
+        "data": {
+            **user_data,
+            "likeCount": max(1, like_count),
+            "totalLikeCount": max(0, total_likes),
+        },
+    }
+
+
 def _emit_and_dispatch(socketio, payload):
     """Broadcast raw normalized event to Socket.IO overlays and enqueue for background processors."""
     socketio.emit("tiktok_event", payload)
@@ -259,6 +281,7 @@ def _create_tiktok_client(unique_id, socketio, on_status=None, on_event=None):
         FollowEvent,
         GiftEvent,
         JoinEvent,
+        LikeEvent,
     )
 
     if SIGN_API_KEY:
@@ -303,6 +326,10 @@ def _create_tiktok_client(unique_id, socketio, on_status=None, on_event=None):
     @client.on(JoinEvent)
     async def on_join(event: JoinEvent):
         _handle(normalize_join_event(event))
+
+    @client.on(LikeEvent)
+    async def on_like(event: LikeEvent):
+        _handle(normalize_like_event(event))
 
     return client
 
@@ -360,16 +387,17 @@ async def listen(socketio, unique_id=None, stop_event=None, on_status=None, on_e
                 on_client(client, asyncio.get_running_loop())
 
             if not await client.is_live():
+                poll_interval = get_setting("offline_poll_interval", OFFLINE_POLL_INTERVAL)
                 if not was_offline:
                     logger.info(
                         "%s is currently offline. Polling every %ss (web server & overlays stay online)...",
                         target_id,
-                        OFFLINE_POLL_INTERVAL,
+                        poll_interval,
                     )
                     was_offline = True
                 if on_status:
-                    on_status("OFFLINE", f"{target_id} is offline — polling every {OFFLINE_POLL_INTERVAL}s")
-                await _sleep_or_stop(OFFLINE_POLL_INTERVAL, stop_event)
+                    on_status("OFFLINE", f"{target_id} is offline — polling every {poll_interval}s")
+                await _sleep_or_stop(poll_interval, stop_event)
                 continue
 
             was_offline = False
@@ -380,16 +408,17 @@ async def listen(socketio, unique_id=None, stop_event=None, on_status=None, on_e
         except UserOfflineError:
             if stop_event is not None and stop_event.is_set():
                 break
+            poll_interval = get_setting("offline_poll_interval", OFFLINE_POLL_INTERVAL)
             if not was_offline:
                 logger.info(
                     "%s went offline. Polling again in %ss...",
                     target_id,
-                    OFFLINE_POLL_INTERVAL,
+                    poll_interval,
                 )
                 was_offline = True
             if on_status:
-                on_status("OFFLINE", f"{target_id} went offline — retrying in {OFFLINE_POLL_INTERVAL}s")
-            await _sleep_or_stop(OFFLINE_POLL_INTERVAL, stop_event)
+                on_status("OFFLINE", f"{target_id} went offline — retrying in {poll_interval}s")
+            await _sleep_or_stop(poll_interval, stop_event)
         except asyncio.CancelledError:
             break
         except Exception as exc:
@@ -420,7 +449,7 @@ class TikTokListenerController:
     def __init__(self, socketio, unique_id=None, on_state_change=None):
         self._socketio = socketio
         self._lock = threading.Lock()
-        self._unique_id = normalize_unique_id(unique_id or TIKTOK_UNIQUE_ID)
+        self._unique_id = normalize_unique_id(unique_id or get_setting("tiktok_unique_id", TIKTOK_UNIQUE_ID))
         self._status = "IDLE"
         self._detail = "Ready — click START to listen"
         self._running = False
@@ -429,7 +458,7 @@ class TikTokListenerController:
         self._active_client = None
         self._active_loop = None
         self._on_state_change = on_state_change
-        self._stats = {"chat": 0, "gift": 0, "follow": 0, "member": 0}
+        self._stats = {"chat": 0, "gift": 0, "follow": 0, "member": 0, "like": 0}
 
     def _notify(self):
         if self._on_state_change:
