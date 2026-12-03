@@ -1,3 +1,4 @@
+from datetime import datetime
 import logging
 import threading
 import time
@@ -19,18 +20,45 @@ DEFAULT_AVATAR = "https://via.placeholder.com/150"
 _cooldown_lock = threading.Lock()
 points_cooldown = {}  # { username: timestamp }
 
+_comment_listeners_lock = threading.Lock()
+_comment_listeners = []
+
+
+def register_comment_listener(callback):
+    """Register an in-process callback(comment_payload) for incoming chat comments."""
+    with _comment_listeners_lock:
+        if callback not in _comment_listeners:
+            _comment_listeners.append(callback)
+
+
+def unregister_comment_listener(callback):
+    """Remove a previously registered comment callback."""
+    with _comment_listeners_lock:
+        if callback in _comment_listeners:
+            _comment_listeners.remove(callback)
+
 
 def emit_comment(data, user, avatar):
-    """Send a chat message, with emotes and badges, to the moderator panel."""
+    """Send a chat message, with emotes and badges, to the moderator panel and desktop UI."""
     msg = data.get("comment", "")
-    socketio.emit("new_comment", {
+    payload = {
         "id": int(time.time() * 1000),
         "username": user,
+        "time": datetime.now().strftime("%H:%M"),
         "message": msg,
         "avatarUrl": avatar,
         "segments": build_segments(msg, build_emotes(data)),
         "badges": build_badges(data),
-    })
+    }
+    socketio.emit("new_comment", payload)
+
+    with _comment_listeners_lock:
+        listeners = list(_comment_listeners)
+    for callback in listeners:
+        try:
+            callback(dict(payload))
+        except Exception:
+            logger.exception("Error in comment listener callback")
 
 
 def build_emotes(data):
