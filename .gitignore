@@ -10,4 +10,5 @@ build/
 dist/
 backup/
 datas/pending_registrations.json
+datas/settings.json
 REFACTOR_CHANGELOG.md

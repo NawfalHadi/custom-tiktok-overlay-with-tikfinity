@@ -24,6 +24,7 @@ from utils.db import (
     member_multiplier,
 )
 from utils.extensions import socketio
+from utils.settings import get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -50,9 +51,10 @@ def award_points(username, coin_value, gift_multiplier=1.0, profile_url=""):
             return 0
 
         viewer_id, _, is_member = viewer
+        coin_mult = get_setting("coin_to_point_multiplier", COIN_TO_POINT_MULTIPLIER)
         points = int(
             coin_value
-            * COIN_TO_POINT_MULTIPLIER
+            * coin_mult
             * member_multiplier(is_member)
             * gift_multiplier
         )
@@ -76,7 +78,8 @@ def award_chat_points(username):
             return False
 
         viewer_id, _, is_member = viewer
-        points = int(CHAT_POINT_REWARD * member_multiplier(is_member))
+        chat_reward = get_setting("chat_point_reward", CHAT_POINT_REWARD)
+        points = int(chat_reward * member_multiplier(is_member))
         add_points(conn, viewer_id, points)
         add_daily_points(conn, viewer_id, points)
     return True
@@ -93,7 +96,8 @@ def handle_daily_checkin(username):
         if last_claim == today:
             return False
 
-        points = int(DAILY_POINT_REWARD * member_multiplier(is_member))
+        daily_reward = get_setting("daily_point_reward", DAILY_POINT_REWARD)
+        points = int(daily_reward * member_multiplier(is_member))
         conn.execute(
             "UPDATE tb_viewers SET last_daily_claim = ? WHERE id = ?",
             (today, viewer_id),
@@ -149,8 +153,9 @@ def watch_time_worker():
                     lower_names,
                 ).fetchall()
 
+                watch_reward = get_setting("watch_time_reward", WATCH_TIME_REWARD)
                 for viewer_id, is_member in rows:
-                    points = int(WATCH_TIME_REWARD * member_multiplier(is_member))
+                    points = int(watch_reward * member_multiplier(is_member))
                     add_points(conn, viewer_id, points)
                     add_daily_points(conn, viewer_id, points, day=today)
         except Exception:

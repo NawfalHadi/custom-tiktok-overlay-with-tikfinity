@@ -116,7 +116,10 @@ def add_member(connection, viewer_id):
 
 
 def member_multiplier(is_member):
-    return MEMBER_POINT_MULTIPLIER if is_member else 1.0
+    if not is_member:
+        return 1.0
+    from utils.settings import get_setting
+    return float(get_setting("member_point_multiplier", MEMBER_POINT_MULTIPLIER))
 
 
 def add_points(connection, viewer_id, points):
