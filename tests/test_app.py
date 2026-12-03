@@ -11,11 +11,20 @@ from unittest.mock import patch
 import utils.config as config
 import utils.db as db_utils
 from background.event_dispatcher import handle_tiktok_event_sync
+from background.message_process import (
+    register_comment_listener,
+    unregister_comment_listener,
+)
 from background.gift_process import (
     detect_gift,
     log_and_calculate_streak,
     process_gift_event,
     reset_streaks,
+)
+from background.like_process import (
+    award_top_likers_rewards,
+    get_top_likers,
+    reset_daily_likes,
 )
 from background.point_process import gift_tier, handle_daily_checkin
 from controller.alert_controller import calculate_message_cost, deduct_points
@@ -32,10 +41,12 @@ from listener import (
     normalize_follow_event,
     normalize_gift_event,
     normalize_join_event,
+    normalize_like_event,
     normalize_unique_id,
 )
 from main import create_app
 from utils.db import get_leaderboards
+from utils.settings import reset_settings, update_settings
 
 
 class ProjectRefactorTestCase(unittest.TestCase):
@@ -51,6 +62,8 @@ class ProjectRefactorTestCase(unittest.TestCase):
         self.cfg_patcher.start()
 
         reset_streaks()
+        reset_daily_likes()
+        reset_settings(persist=False)
         self.app = create_app(init_db=False)
         self.app.config["TESTING"] = True
         self.client = self.app.test_client()
@@ -76,11 +89,15 @@ class ProjectRefactorTestCase(unittest.TestCase):
         self.assertFalse(ok2)
         self.assertEqual(remaining2, 100)
 
-    def test_sliding_streak_window(self):
-        self.assertEqual(log_and_calculate_streak("alice", 2, 1, now_ts=100.0), 2)
-        self.assertEqual(log_and_calculate_streak("alice", 3, 1, now_ts=102.0), 5)
-        # Entry at t=100.0 expires once now_ts=106.0 (> 5s window)
-        self.assertEqual(log_and_calculate_streak("alice", 1, 1, now_ts=106.0), 4)
+    def test_cumulative_daily_streak_and_reset(self):
+        # Cumulative throughout the day (does not expire after 5 seconds)
+        self.assertEqual(log_and_calculate_streak("alice", 1, 1, day="2026-12-02", target_coins=5), 1)
+        self.assertEqual(log_and_calculate_streak("alice", 1, 1, day="2026-12-02", target_coins=5), 2)
+        self.assertEqual(log_and_calculate_streak("alice", 3, 1, day="2026-12-02", target_coins=5), 5)
+        # Reached 5 -> resets to 0, next gift starts counting from 1 again
+        self.assertEqual(log_and_calculate_streak("alice", 1, 1, day="2026-12-02", target_coins=5), 1)
+        # New calendar day starts fresh at 0
+        self.assertEqual(log_and_calculate_streak("alice", 2, 1, day="2026-12-03", target_coins=5), 2)
 
     def test_gift_tier_and_first_time_gifter_points(self):
         self.assertEqual(gift_tier(1), ("small gift", 1.0))
@@ -249,6 +266,7 @@ class ProjectRefactorTestCase(unittest.TestCase):
             self.assertEqual(jar_calls[0].args[1], {
                 "username": "ComboUser",
                 "coins": 10,
+                "todayCoins": 10,
                 "giftName": "Rose",
                 "repeatCount": 5,
                 "avatarUrl": "https://example.com/u.png",
@@ -366,6 +384,106 @@ class ProjectRefactorTestCase(unittest.TestCase):
         self.assertEqual(normalized, "@new_streamer")
         self.assertEqual(controller.get_state()["unique_id"], "@new_streamer")
         self.assertTrue(len(states) >= 1)
+
+    def test_inprocess_comment_listener_receives_chat_payload(self):
+        received = []
+        register_comment_listener(received.append)
+        try:
+            handle_tiktok_event_sync({
+                "event": "chat",
+                "data": {
+                    "uniqueId": "ChatTester",
+                    "comment": "Semangat bang!",
+                    "profilePictureUrl": "https://example.com/c.png",
+                    "isModerator": True,
+                },
+            })
+        finally:
+            unregister_comment_listener(received.append)
+
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0]["username"], "ChatTester")
+        self.assertEqual(received[0]["message"], "Semangat bang!")
+        self.assertIn("MOD", received[0]["badges"])
+        self.assertRegex(received[0]["time"], r"^\d{2}:\d{2}$")
+
+    def test_daily_likers_top5_and_top3_rewards_for_joined_viewers(self):
+        # Register only #1 and #3 via !join (tb_viewers); #2 has NOT !join'ed
+        with db_utils.db_connection() as conn:
+            db_utils.create_viewer(conn, "LikerOne", "")
+            db_utils.create_viewer(conn, "LikerThree", "")
+
+        sample_likers = [
+            ("LikerOne", 120),
+            ("LikerTwoUnjoined", 90),
+            ("LikerThree", 60),
+            ("LikerFour", 40),
+            ("LikerFive", 20),
+            ("LikerSix", 5),
+        ]
+        for uname, cnt in sample_likers:
+            like_evt = SimpleNamespace(
+                user=SimpleNamespace(
+                    unique_id=uname,
+                    nick_name=uname,
+                    avatar_thumb=SimpleNamespace(m_urls=[f"https://example.com/{uname}.png"]),
+                ),
+                count=cnt,
+                total=1000,
+            )
+            handle_tiktok_event_sync(normalize_like_event(like_evt))
+
+        # Only Top 5 returned
+        top5 = get_top_likers(limit=5)
+        self.assertEqual(len(top5), 5)
+        self.assertEqual([x["username"] for x in top5], [
+            "LikerOne", "LikerTwoUnjoined", "LikerThree", "LikerFour", "LikerFive"
+        ])
+
+        # Route & API work
+        self.assertEqual(self.client.get("/likers-hud").status_code, 200)
+        api_res = self.client.get("/api/likers").get_json()
+        self.assertEqual(len(api_res["likers"]), 5)
+        self.assertEqual(api_res["rewards"], [500, 250, 100])
+
+        # Award Top 3: #1 gets 500, #2 skipped (no !join), #3 gets 100
+        payout = award_top_likers_rewards()
+        self.assertFalse(payout["already_awarded"])
+        self.assertEqual(len(payout["awarded"]), 2)
+        self.assertEqual(len(payout["skipped"]), 1)
+        self.assertEqual(payout["skipped"][0]["username"], "LikerTwoUnjoined")
+
+        with db_utils.db_connection() as conn:
+            self.assertEqual(db_utils.find_viewer_detail(conn, "LikerOne")[3], 500)
+            self.assertEqual(db_utils.find_viewer_detail(conn, "LikerThree")[3], 100)
+
+        # Second award on the same day is blocked against double-paying
+        second = award_top_likers_rewards()
+        self.assertTrue(second["already_awarded"])
+
+    def test_runtime_settings_persistence_and_public_api(self):
+        settings_file = Path(self.tmpdir.name) / "settings.json"
+        saved = update_settings(
+            {
+                "streak_target_coins": 12,
+                "jar_target_coins": 250,
+                "jar_challenge_text": "Pushup 10x!",
+                "liker_reward_1": 1000,
+            },
+            persist=True,
+            path=settings_file,
+        )
+        self.assertTrue(settings_file.exists())
+        self.assertEqual(saved["streak_target_coins"], 12)
+        self.assertEqual(saved["jar_target_coins"], 250)
+
+        resp = self.client.get("/api/settings")
+        self.assertEqual(resp.status_code, 200)
+        pub = resp.get_json()
+        self.assertEqual(pub["streak_target_coins"], 12)
+        self.assertEqual(pub["jar_target_coins"], 250)
+        self.assertEqual(pub["jar_challenge_text"], "Pushup 10x!")
+        self.assertEqual(pub["liker_rewards"], [1000, 250, 100])
 
 
 if __name__ == "__main__":
